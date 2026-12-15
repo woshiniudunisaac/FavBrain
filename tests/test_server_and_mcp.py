@@ -243,6 +243,85 @@ class TestServerAndMCP(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_xiaohongshu_douyin_api_filter_and_bilingual_static_ui(self) -> None:
+        self.storage.upsert_item(
+            url="https://www.xiaohongshu.com/explore/xhs001",
+            platform="xiaohongshu",
+            title="XHS Test Note",
+            raw_text="Sample content",
+        )
+        self.storage.upsert_item(
+            url="https://www.douyin.com/video/dy001",
+            platform="douyin",
+            title="Douyin Test Video",
+            raw_text="Sample video transcript",
+        )
+
+        server = create_server(self.storage, host="127.0.0.1", port=0, provider_name="mock")
+        port = server.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"{base}/api/items?platform=xiaohongshu") as resp:
+                xhs_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(xhs_data["total"], 1)
+                self.assertEqual(xhs_data["items"][0]["platform"], "xiaohongshu")
+                self.assertEqual(xhs_data["items"][0]["title"], "XHS Test Note")
+
+            with urllib.request.urlopen(f"{base}/api/items?platform=douyin") as resp:
+                dy_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(dy_data["total"], 1)
+                self.assertEqual(dy_data["items"][0]["platform"], "douyin")
+                self.assertEqual(dy_data["items"][0]["title"], "Douyin Test Video")
+
+            with urllib.request.urlopen(f"{base}/") as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn('data-platform="xiaohongshu"', html)
+                self.assertIn('data-platform="douyin"', html)
+                self.assertIn('id="lang-toggle-btn"', html)
+
+            with urllib.request.urlopen(f"{base}/static/app.js") as resp:
+                js = resp.read().decode("utf-8")
+                for marker in ("favbrain_lang", "小红书", "抖音", "原文结构", "真伪核查", "蒸馏技能"):
+                    self.assertIn(marker, js)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_init_demo_lang_zh_cli_and_seeder(self) -> None:
+        import contextlib
+        from favbrain.cli import main as cli_main
+
+        zh_dir = self.tmp_path / "zh_demo"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli_main(["--data-dir", str(zh_dir), "init", "--demo", "--lang", "zh"])
+        self.assertEqual(rc, 0)
+        self.assertIn("(zh)", out.getvalue())
+
+        zh_storage = Storage(AppConfig(data_dir=zh_dir))
+        items = zh_storage.list_items()
+        self.assertEqual(len(items), 3)
+        platforms = {it["platform"] for it in items}
+        self.assertEqual(platforms, {"xiaohongshu", "douyin", "github"})
+
+        xhs_items = zh_storage.list_items(platform="xiaohongshu")
+        self.assertEqual(len(xhs_items), 1)
+        self.assertTrue(xhs_items[0]["has_skill"])
+        full_xhs = zh_storage.get_item(xhs_items[0]["id"])
+        assert full_xhs is not None
+        self.assertTrue(full_xhs["structured_md"].strip())
+        self.assertTrue(full_xhs["fact_check_md"].strip())
+        self.assertTrue(full_xhs["deconstruct_md"].strip())
+
+        skills = zh_storage.list_skills()
+        self.assertGreaterEqual(len(skills), 1)
+        skill_path = Path(skills[0]["export_path"])
+        self.assertTrue(skill_path.is_file())
+        self.assertTrue(skill_path.read_text(encoding="utf-8").startswith("---\nname: "))
+
 
 if __name__ == "__main__":
     unittest.main()

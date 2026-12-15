@@ -28,6 +28,52 @@ from favbrain.transcribe import transcribe_media_to_archive
 URL_RE = re.compile(r"https?://[^\s<>()\"'\]]+")
 SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "iframe"}
 
+SOCIAL_LOGIN_WALL_HINT = (
+    "已保存条目骨架（受小红书/抖音登录墙限制，FavBrain 坚持 0 爬虫/0 窃取 Cookie，未抓取私密正文）。"
+    "可通过离线导入、手贴正文、微信转发给 WorkBuddy，或可选社区工具 xiaohongshu-mcp / douyin-open-cli 补全正文。"
+)
+
+_GENERIC_SOCIAL_TITLES = frozenset(
+    {
+        "小红书",
+        "小红书 - 你的生活兴趣社区",
+        "小红书 - 你的生活指南",
+        "抖音",
+        "抖音短视频",
+        "抖音-记录美好生活",
+    }
+)
+
+_LOGIN_WALL_MARKERS = (
+    "登录",
+    "请先登录",
+    "安全验证",
+    "验证码",
+    "访问受限",
+    "页面不见了",
+    "captcha",
+    "login",
+    "verify",
+)
+
+
+def _host_matches(host: str, domains: tuple[str, ...]) -> bool:
+    return any(host == d or host.endswith(f".{d}") for d in domains)
+
+
+def _looks_like_social_login_wall(platform: str, extracted: dict[str, Any], url: str) -> bool:
+    raw = str(extracted.get("raw_text") or "").strip()
+    title = str(extracted.get("title") or "").strip()
+    if len(raw) < 40:
+        return True
+    if len(raw) < 200:
+        haystack = f"{title}\n{raw}".lower()
+        if any(marker in haystack for marker in _LOGIN_WALL_MARKERS):
+            return True
+        if not title or title == url.strip() or title in _GENERIC_SOCIAL_TITLES:
+            return True
+    return False
+
 
 def detect_platform(url: str) -> str:
     """Detect source platform from a URL."""
@@ -35,6 +81,10 @@ def detect_platform(url: str) -> str:
     host = (parsed.hostname or "").lower()
     path = (parsed.path or "").lower()
 
+    if _host_matches(host, ("xiaohongshu.com", "xhslink.com", "xhs.cn")):
+        return "xiaohongshu"
+    if _host_matches(host, ("douyin.com", "iesdouyin.com")):
+        return "douyin"
     if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"):
         return "youtube"
     if host in ("bilibili.com", "www.bilibili.com", "m.bilibili.com", "b23.tv"):
@@ -419,6 +469,39 @@ def ingest_url(
                     extracted.update(extract_web_html(html_text, fetched.final_url))
                 except Exception as exc:
                     meta["fetch_warning"] = str(exc)
+        elif platform in ("xiaohongshu", "douyin"):
+            try:
+                fetched = safe_fetch_bytes(url)
+                text = fetched.body.decode("utf-8", errors="replace")
+                parsed_data = extract_web_html(text, fetched.final_url)
+                if _looks_like_social_login_wall(platform, parsed_data, url):
+                    parsed_title = str(parsed_data.get("title") or "").strip()
+                    title_low = parsed_title.lower()
+                    if (
+                        parsed_title
+                        and parsed_title not in _GENERIC_SOCIAL_TITLES
+                        and not any(marker in title_low for marker in _LOGIN_WALL_MARKERS)
+                    ):
+                        extracted["title"] = parsed_title
+                    if parsed_data.get("author"):
+                        extracted["author"] = parsed_data["author"]
+                    if parsed_data.get("cover_url"):
+                        extracted["cover_url"] = parsed_data["cover_url"]
+                    extracted["summary"] = SOCIAL_LOGIN_WALL_HINT
+                    extracted["raw_text"] = ""
+                    meta["login_wall"] = True
+                    meta["compliance_hint"] = SOCIAL_LOGIN_WALL_HINT
+                else:
+                    extracted.update(parsed_data)
+            except SSRFError:
+                raise
+            except Exception as exc:
+                meta["fetch_warning"] = str(exc)
+                meta["login_wall"] = True
+                meta["compliance_hint"] = SOCIAL_LOGIN_WALL_HINT
+                if not extracted["summary"]:
+                    extracted["summary"] = SOCIAL_LOGIN_WALL_HINT
+                extracted["raw_text"] = ""
         else:
             fetched = safe_fetch_bytes(url)
             ctype = fetched.content_type.lower()
@@ -473,7 +556,13 @@ def ingest_url(
         except Exception as exc:
             transcription = {"ok": False, "method": "error", "message": str(exc)}
 
-    return {"item": item, "created": created, "transcription": transcription, "queued": False}
+    return {
+        "item": item,
+        "created": created,
+        "transcription": transcription,
+        "queued": False,
+        "hint": meta.get("compliance_hint", ""),
+    }
 
 
 def hydrate_queued_item(storage: Storage, item: dict[str, Any]) -> dict[str, Any]:
@@ -845,7 +934,7 @@ def import_douyin_json(storage: Storage, json_path: Path) -> dict[str, int]:
         _, created = storage.upsert_item(
             url=url,
             canonical_url=canonicalize_url(url),
-            platform="web",
+            platform="douyin",
             title=title[:140],
             author=author,
             summary=transcript[:400],

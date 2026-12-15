@@ -294,7 +294,12 @@ def create_server(
                         item = proc["item"]
                     self._send_json(
                         HTTPStatus.CREATED if res["created"] else HTTPStatus.OK,
-                        {"item": item, "created": res["created"], "queued": enqueue},
+                        {
+                            "item": item,
+                            "created": res["created"],
+                            "queued": enqueue,
+                            "hint": res.get("hint", ""),
+                        },
                     )
                     return
 

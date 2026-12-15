@@ -8,9 +8,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![零核心依赖](https://img.shields.io/badge/%E6%A0%B8%E5%BF%83%E4%BE%9D%E8%B5%96-0%20(%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93)-brightgreen.svg)](#5-%E5%88%86%E9%92%9F%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B)
 
-![FavBrain Local Workbench](docs/assets/favbrain-workbench.png)
+![FavBrain 本地中文工作台](docs/assets/favbrain-workbench-zh.png)
 
-![FavBrain Structured Note & Skill Detail](docs/assets/favbrain-skill-detail.png)
+![FavBrain 结构化笔记与技能详情](docs/assets/favbrain-skill-detail-zh.png)
 
 > 觉得顺手欢迎右上角点个 ⭐ Star 防走丢，后续发新版第一时间可见。
 
@@ -185,16 +185,19 @@ pip install -e .
 ### 2. 一键初始化 Demo 数据（无需 API Key 即可体验）
 
 ```bash
-favbrain init --demo
+# 中文演示样例（含小红书 / 抖音 / GitHub 零隐私虚拟收藏与已蒸馏 SKILL.md）
+favbrain init --demo --lang zh
+
+# 如需英文演示样例：favbrain init --demo
 ```
 
-该命令会在 `~/.favbrain/` 下创建本地 SQLite FTS5 数据库，写入 3 条真实感示例收藏（AI 工作流文章、55 分钟系统设计播客、GitHub 开源仓库），并自动蒸馏出 1 份标准 `SKILL.md`。
+该命令会在 `~/.favbrain/` 下创建本地 SQLite FTS5 数据库，写入 3 条 100% 合成零隐私演示收藏，并自动蒸馏出 1 份标准 `SKILL.md`。Web 界面支持原生中英双语（自动跟随系统语言 + 右上角一键切换 `EN / 中文`），并置前展示 **小红书 / 抖音 / B站 / 播客 / GitHub** 筛选标签。
 
 ### 3. 启动本地 Web 工作台
 
 ```bash
 favbrain serve
-# 浏览器打开 http://127.0.0.1:8765
+# 浏览器打开 http://127.0.0.1:8765（或 ?lang=zh / ?lang=en 指定语言）
 ```
 
 也可以直接在终端秒搜：
