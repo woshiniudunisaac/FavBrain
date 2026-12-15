@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import io
 import json
 import os
 import re
@@ -1325,31 +1326,74 @@ class Storage:
             raise ValueError("Transcript file must end with .md.gz")
         return resolved
 
-    def save_transcript(self, item_id: int, markdown_text: str) -> str:
-        """Atomically write compressed .md.gz transcript and link it to the item."""
+    def save_transcript(
+        self,
+        item_id: int,
+        markdown_text: str,
+        *,
+        expected_claim_token: str | None = None,
+    ) -> str:
+        """Atomically write compressed .md.gz transcript and link it to the item, gated by claim_token."""
         raw_bytes = markdown_text.encode("utf-8")
         if len(raw_bytes) > MAX_TRANSCRIPT_BYTES:
             raise ValueError(f"Transcript exceeds {MAX_TRANSCRIPT_BYTES} byte safety cap")
         filename = f"{int(item_id)}.md.gz"
         target = self._safe_transcript_path(filename)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{item_id}_", suffix=".tmp", dir=str(target.parent))
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                with gzip.GzipFile(filename=f"{item_id}.md", mode="wb", fileobj=fh) as gz:
-                    gz.write(raw_bytes)
-            os.replace(tmp_name, target)
-        except Exception:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-            raise
-
-        with self.connect() as conn:
-            conn.execute(
-                "UPDATE items SET transcript_path = ?, updated_at = ? WHERE id = ?",
-                (filename, utc_now(), item_id),
+        if expected_claim_token is not None and not expected_claim_token:
+            raise StaleClaimError(
+                f"Stale empty claim token for item {item_id}; refusing to overwrite transcript"
             )
-        return filename
+
+        # Compress in memory first so stale-claim rejections create zero temp files and lock time stays minimal
+        buf = io.BytesIO()
+        with gzip.GzipFile(filename=f"{item_id}.md", mode="wb", fileobj=buf) as gz:
+            gz.write(raw_bytes)
+        gz_bytes = buf.getvalue()
+
+        for attempt in range(6):
+            now = utc_now_precise()
+            try:
+                with self.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if expected_claim_token is not None:
+                        cur = conn.execute(
+                            """
+                            UPDATE items
+                            SET transcript_path = ?, updated_at = ?
+                            WHERE id = ? AND status = 'processing' AND claim_token = ?
+                            """,
+                            (filename, now, item_id, expected_claim_token),
+                        )
+                        if int(cur.rowcount or 0) == 0:
+                            raise StaleClaimError(
+                                f"Stale claim token for item {item_id}; refusing to overwrite transcript"
+                            )
+                    else:
+                        conn.execute(
+                            "UPDATE items SET transcript_path = ?, updated_at = ? WHERE id = ?",
+                            (filename, now, item_id),
+                        )
+
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=f".{item_id}_", suffix=".tmp", dir=str(target.parent)
+                    )
+                    try:
+                        with os.fdopen(fd, "wb") as fh:
+                            fh.write(gz_bytes)
+                        os.replace(tmp_name, target)
+                    except Exception:
+                        if os.path.exists(tmp_name):
+                            os.unlink(tmp_name)
+                        raise
+                return filename
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 5:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError("Failed to save transcript after retries")
 
     def read_transcript(self, filename_or_path: str) -> str:
         """Safely decompress a .md.gz transcript with path traversal and 4 MiB bomb guard."""

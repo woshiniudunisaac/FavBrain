@@ -553,6 +553,7 @@ def ingest_url(
             item["id"],
             title=item["title"],
             subtitle_text=subtitle_text,
+            expected_claim_token=expected_claim_token,
         )
         item = storage.get_item(item["id"]) or item
     elif fetch_network and extracted.get("audio_url"):
@@ -562,8 +563,11 @@ def ingest_url(
                 item["id"],
                 title=item["title"],
                 audio_url=extracted["audio_url"],
+                expected_claim_token=expected_claim_token,
             )
             item = storage.get_item(item["id"]) or item
+        except StaleClaimError:
+            raise
         except Exception as exc:
             transcription = {"ok": False, "method": "error", "message": str(exc)}
 

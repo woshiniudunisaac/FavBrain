@@ -850,8 +850,11 @@ def process_item(
                         item_id,
                         title=item.get("title", ""),
                         audio_url=item["audio_url"],
+                        expected_claim_token=claim_token,
                     )
                     item = storage.get_item(item_id, include_transcript=True) or item
+                except StaleClaimError:
+                    raise
                 except Exception:
                     pass
 

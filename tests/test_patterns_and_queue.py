@@ -29,6 +29,7 @@ from favbrain.mcp_server import MCPServer
 from favbrain.patterns import MAX_PATTERN_BYTES, list_patterns, load_pattern
 from favbrain.server import create_server
 from favbrain.storage import StaleClaimError, Storage
+from favbrain.transcribe import transcribe_media_to_archive
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -1315,6 +1316,164 @@ async function runScenario(apiPayload, lang) {
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"Node frontend test failed:\n{proc.stderr}\n{proc.stdout}")
+
+    def test_stale_worker_blocked_in_transcription_cannot_overwrite_transcript_or_updated_at(self) -> None:
+        item, _ = self.storage.upsert_item(
+            url="https://example.com/podcast-stale-transcribe",
+            platform="podcast_rss",
+            title="Podcast Transcription Fence Test",
+            raw_text="Episode notes placeholder for AI processing.",
+            audio_url="https://cdn.example.org/episode.mp3",
+            status="queued",
+            pattern="default",
+        )
+        item_id = item["id"]
+
+        entered = threading.Event()
+        release = threading.Event()
+        worker1_exc: list[BaseException] = []
+        chunk_calls = {"count": 0}
+        chunk_lock = threading.Lock()
+
+        def fake_download(url: str, dest: Path) -> None:
+            dest.write_bytes(b"ID3-dummy-audio")
+
+        def fake_split(media_path: Path, out_dir: Path, chunk_sec: int = 120) -> list[Path]:
+            chunk_path = out_dir / "chunk_000.wav"
+            chunk_path.write_bytes(b"RIFF-dummy-wav")
+            return [chunk_path]
+
+        def fake_transcribe_chunk(chunk_path: Path, backend: str, offset_sec: float) -> list[str]:
+            with chunk_lock:
+                chunk_calls["count"] += 1
+                call_idx = chunk_calls["count"]
+            if call_idx == 1:
+                entered.set()
+                release.wait(timeout=5)
+                return ["- `[00:00]` OLD_TRANSCRIPT from stale worker"]
+            return ["- `[00:00]` NEW_TRANSCRIPT from takeover worker"]
+
+        with (
+            mock.patch("favbrain.ai_engine.detect_local_asr_backend", return_value="faster-whisper"),
+            mock.patch("favbrain.transcribe.detect_local_asr_backend", return_value="faster-whisper"),
+            mock.patch("favbrain.transcribe._stream_download_media", side_effect=fake_download),
+            mock.patch("favbrain.transcribe._probe_duration_sec", return_value=12.0),
+            mock.patch("favbrain.transcribe._split_to_wav_chunks", side_effect=fake_split),
+            mock.patch("favbrain.transcribe._transcribe_wav_chunk", side_effect=fake_transcribe_chunk),
+        ):
+            t1 = threading.Thread(
+                target=lambda: self._capture_exc(
+                    worker1_exc,
+                    process_item,
+                    self.storage,
+                    item_id,
+                    provider_name="mock",
+                    auto_distill=False,
+                    from_queue=True,
+                    stale_after_sec=600.0,
+                    heartbeat_interval_sec=0.0,
+                ),
+                daemon=True,
+            )
+            t1.start()
+            self.assertTrue(entered.wait(timeout=3), "Worker 1 did not reach _transcribe_wav_chunk")
+
+            inflight = self.storage.get_item(item_id)
+            self.assertIsNotNone(inflight)
+            self.assertEqual(inflight["status"], "processing")
+            stale_token = inflight["claim_token"]
+            self.assertTrue(stale_token)
+
+            # Backdate Worker 1 lease by 601 seconds and run takeover Worker 2
+            expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=601)).strftime(
+                "%Y-%m-%dT%H:%M:%S.%f+00:00"
+            )
+            with self.storage.connect() as conn:
+                conn.execute(
+                    "UPDATE items SET processing_started_at = ?, updated_at = ? WHERE id = ?",
+                    (expired_iso, expired_iso, item_id),
+                )
+
+            res2 = process_item(
+                self.storage,
+                item_id,
+                provider_name="mock",
+                auto_distill=False,
+                from_queue=True,
+                stale_after_sec=600.0,
+            )
+            self.assertFalse(res2.get("skipped"))
+            after_w2 = self.storage.get_item(item_id)
+            self.assertEqual(after_w2["status"], "ready")
+            self.assertEqual(after_w2["claim_token"], "")
+            updated_at_after_w2 = after_w2["updated_at"]
+            transcript_rel = f"{item_id}.md.gz"
+            self.assertIn("NEW_TRANSCRIPT", self.storage.read_transcript(transcript_rel))
+
+            # Release stale Worker 1 from _transcribe_wav_chunk: must abort with StaleClaimError
+            release.set()
+            t1.join(timeout=5)
+            self.assertEqual(len(worker1_exc), 1)
+            self.assertIsInstance(worker1_exc[0], StaleClaimError)
+
+            final_item = self.storage.get_item(item_id)
+            self.assertEqual(final_item["status"], "ready")
+            self.assertEqual(final_item["updated_at"], updated_at_after_w2)
+            archive_text = self.storage.read_transcript(transcript_rel)
+            self.assertIn("NEW_TRANSCRIPT", archive_text)
+            self.assertNotIn("OLD_TRANSCRIPT", archive_text)
+            self.assertEqual(
+                sorted(p.name for p in self.config.transcripts_dir.iterdir()),
+                [transcript_rel],
+            )
+
+        # Also verify direct subtitle path and ingest_url audio path refuse stale tokens cleanly (never swallowed)
+        with self.assertRaises(StaleClaimError):
+            transcribe_media_to_archive(
+                self.storage,
+                item_id,
+                title="Stale Subtitle",
+                subtitle_text="00:00:01.000 --> 00:00:02.000\nOLD_SUBTITLE\n",
+                expected_claim_token=stale_token,
+            )
+        with self.assertRaises(StaleClaimError):
+            self.storage.save_transcript(
+                item_id,
+                "# OLD_TRANSCRIPT\n",
+                expected_claim_token="",
+            )
+
+        podcast_html = (
+            '<html><head><title>Podcast Episode</title>'
+            '<meta property="og:audio" content="https://cdn.example.org/episode.mp3" /></head>'
+            "<body><p>Show notes</p></body></html>"
+        )
+        fake_fetch = mock.MagicMock(
+            final_url="https://example.com/podcast-stale-transcribe",
+            content_type="text/html",
+            body=podcast_html.encode("utf-8"),
+        )
+        with (
+            mock.patch("favbrain.ingest.validate_public_url"),
+            mock.patch("favbrain.ingest.safe_fetch_bytes", return_value=fake_fetch),
+        ):
+            with self.assertRaises(StaleClaimError):
+                ingest_url(
+                    self.storage,
+                    "https://example.com/podcast-stale-transcribe",
+                    fetch_network=True,
+                    expected_claim_token=stale_token,
+                )
+
+        # Confirm archive, updated_at, and directory still have zero stale mutations or temp files
+        after_all = self.storage.get_item(item_id)
+        self.assertEqual(after_all["updated_at"], updated_at_after_w2)
+        self.assertIn("NEW_TRANSCRIPT", self.storage.read_transcript(transcript_rel))
+        self.assertNotIn("OLD_SUBTITLE", self.storage.read_transcript(transcript_rel))
+        self.assertEqual(
+            sorted(p.name for p in self.config.transcripts_dir.iterdir()),
+            [transcript_rel],
+        )
 
 
 if __name__ == "__main__":
