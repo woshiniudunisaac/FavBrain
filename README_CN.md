@@ -12,14 +12,14 @@
 
 ## 双入口选择（快速上手）
 
-按你的使用习惯任选其一——两个版本共享同一套「归档 → 核查真伪 → 自适应拆解 → 蒸馏 Skill」核心闭环，且随时无缝升级：
+按你的使用习惯任选其一——两个版本共享同一套 **「轻量 Skill 五步闭环：拿收藏 → 语音转文字 → 结构化核查 → 播客深度拆解 → 蒸馏 Skill」**，且随时无缝升级：
 
-| 对比维度 | ⚡ 轻量纯 Skill 版（10 秒零安装） | 🖥️ 完整本地工作台版 |
+| 对比维度 | ⚡ 轻量纯 Skill 版（10 秒零安装，首选） | 🖥️ 完整本地工作台版 |
 |---|---|---|
 | **安装门槛** | **零安装、仅 1 个文件**（`skills/favbrain/SKILL.md`） | Python 3.11+（`pip install -e .`），零核心依赖 |
 | **适用人群** | 想 10 秒体验的 AI Agent 用户 / 网页聊天小白（< 100 条收藏） | 深度收藏重度用户（百条至上万条）、播客视频党 |
 | **存储方式** | 纯文本 Markdown 知识库（`~/FavBrain-Vault/`） | SQLite WAL + FTS5 全文检索（`~/.favbrain/favbrain.sqlite3`） |
-| **核心能力** | 智能归档、事实与软广核查、自适应拆解、一键蒸馏 `SKILL.md` | 包含轻量版全部能力 + **本地 Web UI**、**离线 Whisper 转写**、**多平台批量导入**、**只读 MCP** |
+| **核心能力** | 五步闭环（拿收藏/生态桥接、离线转写、事实与软广核查、播客深度拆解、蒸馏 `SKILL.md`） | 包含轻量版全部能力 + **本地 Web UI**、**批量导入**、**Ollama 本地批跑**、**只读 MCP** |
 | **闲置开销** | **0 Token、无常驻进程、无数据库** | **0 Token**，仅本地 `127.0.0.1:8765` |
 
 ### ⚡ 入口 A：10 秒轻量纯 Skill 版（不装 Python、不起服务）
@@ -105,14 +105,50 @@ favbrain search "SQLite"
 
 ---
 
+## 可选生态集成：一键打通全平台收藏自动同步
+
+> **安全边界声明**：FavBrain 主仓始终保持 **0 爬虫、0 私密 Cookie、不绕过验证码/登录墙**；是否安装下列社区生态工具完全由你自行决定。
+
+如果你本机已经安装了以下社区高星工具或官方 CLI，无论是使用轻量 `SKILL.md`（Agent 按需自动调用）还是完整版 CLI，都可以把拉取结果直接喂进 FavBrain 完成五步闭环：
+
+| 平台 / 来源 | 推荐外部工具（可选） | 接入 FavBrain 方式 |
+|---|---|---|
+| **跨平台网页 / 社媒 / 播客** | [`Agent-Reach`](https://github.com/Panniantong/Agent-Reach) | 在 Agent 中直接触发 `favbrain` Skill，自动调用本机 `Agent-Reach` 拉取公开内容并沉淀归档 |
+| **小红书收藏 / 笔记** | [`xiaohongshu-mcp`](https://github.com/xpzouying/xiaohongshu-mcp) | 通过 MCP 读取收藏笔记后直接交由 `favbrain` Skill 结构化核查并蒸馏技能 |
+| **抖音开放平台收藏** | 官方 `douyin-open-cli` | 导出 JSON 后执行 `favbrain import-douyin-json ~/Downloads/douyin-open.json`（或由 Agent 直接读取） |
+| **GitHub Stars** | 官方 `gh` CLI（`gh api user/starred`） | 执行 `favbrain import-github --limit 100` 一键导入并做工程拆解 |
+
+---
+
+## 大批量整理如何省钱 / 零 API 费（WorkBuddy & 本地批量）
+
+1. **WorkBuddy / 聊天窗口增量整理（推荐日常节奏）**：单次发送 **5–10 条** 收藏，既避免撑爆上下文导致总结敷衍，又能让高阶模型保持高信噪比。
+2. **百条以上旧收藏清库：0 元本机 Ollama 批跑**：长音频由本机离线 `mlx-whisper` / `faster-whisper` 转写（0 云端费），文本整理直接走免费本机 Ollama，闲置 0 Token：
+   ```bash
+   # 先启动本机 Ollama 并拉取模型：ollama pull qwen2.5:14b
+   favbrain import-inbox ~/FavBrain-Vault/topics/
+   FAVBRAIN_PROVIDER=ollama FAVBRAIN_MODEL=qwen2.5:14b favbrain process
+   ```
+3. **无高配显卡？低价云端 DeepSeek / OpenAI 兼容方案**：几毛钱即可跑完上百条积压收藏：
+   ```bash
+   FAVBRAIN_PROVIDER=openai \
+   FAVBRAIN_BASE_URL=https://api.deepseek.com/v1 \
+   FAVBRAIN_API_KEY=sk-your-deepseek-key \
+   FAVBRAIN_MODEL=deepseek-chat \
+   favbrain process
+   ```
+4. **渐进式清库策略**：不必一次性导入几千条陈年链接——优先挑最近 20–50 条高价值收藏跑通闭环，确认标签与 `SKILL.md` 风格顺手后再分批增量导入。
+
+---
+
 ## 模型适配（BYOK — 自带模型）
 
 复制 `.env.example` 为 `.env` 即可接入任意主流模型。未配置密钥时默认降级为离线确定性 `mock` 模式，方便零成本体验完整功能。
 
 | 提供商 | 环境变量 | 说明 |
 |---|---|---|
+| **Ollama（本地免费）** | `FAVBRAIN_PROVIDER=ollama`, `FAVBRAIN_MODEL=qwen2.5:14b` | 100% 本地离线推理，默认连接 `http://localhost:11434/v1` |
 | **OpenAI / DeepSeek / OpenRouter / Moonshot / Qwen** | `FAVBRAIN_API_KEY`, `FAVBRAIN_BASE_URL`, `FAVBRAIN_MODEL` | 兼容所有 OpenAI `/v1/chat/completions` 接口 |
-| **Ollama（本地免费）** | `FAVBRAIN_API_KEY=ollama`, `FAVBRAIN_BASE_URL=http://localhost:11434/v1`, `FAVBRAIN_MODEL=qwen2.5:14b` | 100% 本地离线推理 |
 | **Anthropic Claude** | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | 原生 Anthropic Messages API |
 | **Google Gemini** | `GEMINI_API_KEY`, `GEMINI_MODEL` | 原生 Gemini REST API |
 | **自定义本地 CLI** | `FAVBRAIN_CLI_CMD` | 通过 stdin/stdout 对接任意本地命令行模型 |

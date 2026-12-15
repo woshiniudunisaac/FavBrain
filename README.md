@@ -12,14 +12,14 @@
 
 ## Choose Your Edition (Quickstart)
 
-Pick the entry point that matches how you work — both share the same 4-in-1 pipeline and seamlessly upgrade into each other:
+Pick the entry point that matches how you work — both share the same **5-Step Lightweight Skill Loop (`Collect -> Local Transcribe -> Structured Fact-Check -> Deep Podcast Breakdown -> Distill Skill`)** and seamlessly upgrade into each other:
 
-| Dimension | ⚡ Lite Pure-Skill Edition (10s Zero-Install) | 🖥️ Full Local Workbench Edition |
+| Dimension | ⚡ Lite Pure-Skill Edition (10s Zero-Install, Recommended) | 🖥️ Full Local Workbench Edition |
 |---|---|---|
 | **Setup** | **0 install, 1 file** (`skills/favbrain/SKILL.md`) | Python 3.11+ (`pip install -e .`), 0 core deps |
 | **Best For** | Try in 10 seconds in any AI Agent or web chat (< 100 bookmarks) | Heavy bookmark vaults (100–10,000+), local search & media |
 | **Storage** | Plain Markdown vault (`~/FavBrain-Vault/`) | SQLite WAL + FTS5 (`~/.favbrain/favbrain.sqlite3`) |
-| **Core Features** | Smart categorize, fact/ad audit, adaptive breakdown, `SKILL.md` distillation | Everything in Lite + **Web UI**, **offline chunked Whisper**, **bulk importers**, **Read-Only MCP** |
+| **Core Features** | 5-step loop (ecosystem bridge, offline transcribe, fact/ad audit, deep podcast breakdown, `SKILL.md` distillation) | Everything in Lite + **Web UI**, **bulk importers**, **Ollama local batching**, **Read-Only MCP** |
 | **Idle Cost** | **0 Token, 0 background process** | **0 Token**, local-only on `127.0.0.1:8765` |
 
 ### ⚡ Option A: 10-Second Lite Pure-Skill Edition (No Python / No Server)
@@ -105,14 +105,50 @@ favbrain search "SQLite"
 
 ---
 
+## Optional Ecosystem Integrations: Sync Bookmarks Across Platforms
+
+> **Security Boundary**: The FavBrain core repo maintains **0 scrapers, 0 private cookies, and zero login/CAPTCHA bypasses**. Installing any external ecosystem tool below is completely optional and controlled by you.
+
+If you already have these popular community tools or official CLIs installed locally, both the Lite `SKILL.md` (auto-invoked on demand by your Agent) and the full CLI can ingest their output straight into FavBrain's 5-step loop:
+
+| Platform / Source | Optional External Tool | How to Feed into FavBrain |
+|---|---|---|
+| **Cross-Platform Web / Social / Podcasts** | [`Agent-Reach`](https://github.com/Panniantong/Agent-Reach) | Invoke the `favbrain` Skill in your Agent to pull public content via `Agent-Reach` and archive directly |
+| **Xiaohongshu Collections** | [`xiaohongshu-mcp`](https://github.com/xpzouying/xiaohongshu-mcp) | Read saved notes over MCP and pass straight to `favbrain` Skill for fact-checking & skill distillation |
+| **Douyin Open Platform** | Official `douyin-open-cli` | Export JSON and run `favbrain import-douyin-json ~/Downloads/douyin-open.json` (or pipe via Agent) |
+| **GitHub Stars** | Official `gh` CLI (`gh api user/starred`) | Run `favbrain import-github --limit 100` for automatic repo architecture breakdowns |
+
+---
+
+## Bulk Processing at Zero / Ultra-Low API Cost (WorkBuddy & Local Batch)
+
+1. **WorkBuddy / Chat Window Rhythm**: Process **5–10 bookmarks per batch** in chat to keep context sharp and prevent token bloat.
+2. **Clear 100+ Backlog at $0 API Cost (Local Ollama + Offline Whisper)**: Transcribe long audio locally with `mlx-whisper` / `faster-whisper` (0 cloud cost) and batch-process notes with free local Ollama (0 idle tokens):
+   ```bash
+   # Start Ollama locally and pull a model: ollama pull qwen2.5:14b
+   favbrain import-inbox ~/FavBrain-Vault/topics/
+   FAVBRAIN_PROVIDER=ollama FAVBRAIN_MODEL=qwen2.5:14b favbrain process
+   ```
+3. **Ultra-Low-Cost Cloud Option (DeepSeek / OpenAI-Compatible)**:
+   ```bash
+   FAVBRAIN_PROVIDER=openai \
+   FAVBRAIN_BASE_URL=https://api.deepseek.com/v1 \
+   FAVBRAIN_API_KEY=sk-your-deepseek-key \
+   FAVBRAIN_MODEL=deepseek-chat \
+   favbrain process
+   ```
+4. **Incremental Rollout**: Start with your top 20–50 high-signal bookmarks first, tune your folder taxonomy and `SKILL.md` output style, then batch-import older archives incrementally.
+
+---
+
 ## Bring Your Own Model (BYOK)
 
 Copy `.env.example` to `.env` and configure any provider you prefer. When no key is set, FavBrain automatically falls back to its deterministic offline `mock` provider so you can explore the full UI immediately.
 
 | Provider | Environment Variables | Notes |
 |---|---|---|
+| **Ollama (Local, Free)** | `FAVBRAIN_PROVIDER=ollama`, `FAVBRAIN_MODEL=qwen2.5:14b` | 100% offline local inference (`http://localhost:11434/v1`) |
 | **OpenAI / DeepSeek / OpenRouter / Moonshot / Qwen** | `FAVBRAIN_API_KEY`, `FAVBRAIN_BASE_URL`, `FAVBRAIN_MODEL` | Any OpenAI-compatible `/v1/chat/completions` endpoint |
-| **Ollama (Local, Free)** | `FAVBRAIN_API_KEY=ollama`, `FAVBRAIN_BASE_URL=http://localhost:11434/v1`, `FAVBRAIN_MODEL=qwen2.5:14b` | 100% offline local inference |
 | **Anthropic Claude** | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Native Anthropic Messages API |
 | **Google Gemini** | `GEMINI_API_KEY`, `GEMINI_MODEL` | Native Gemini REST API |
 | **Custom Local CLI** | `FAVBRAIN_CLI_CMD` | Pipes prompt to stdin, reads stdout |

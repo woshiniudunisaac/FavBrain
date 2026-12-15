@@ -1,17 +1,17 @@
 ---
 name: favbrain
-description: Zero-install local bookmark brain and knowledge distiller. Use when the user wants to save, organize, fact-check, or break down bookmarks, articles, videos, podcasts, social posts, or GitHub repos, or distill reusable workflows into standalone Agent Skills. Triggers: "整理收藏", "吃灰收藏夹", "核查真伪", "把文章/视频/播客蒸馏成 Skill", "存到 FavBrain", "搜一下我收藏的", "save to FavBrain", "turn bookmark into skill", "fact-check this bookmark".
+description: Zero-install local bookmark brain and knowledge distiller. Use when the user wants to save, organize, transcribe, fact-check, or break down bookmarks, articles, videos, podcasts, social posts, or GitHub repos, or distill reusable workflows into standalone Agent Skills. Triggers: "整理收藏", "吃灰收藏夹", "核查真伪", "把文章/视频/播客蒸馏成 Skill", "存到 FavBrain", "搜一下我收藏的", "save to FavBrain", "turn bookmark into skill", "fact-check this bookmark".
 ---
 
 # FavBrain (Lite Skill Edition)
 
-Turn scattered bookmarks, articles, video/podcast transcripts, social posts, and GitHub repos into a clean, searchable local Markdown knowledge vault and reusable `SKILL.md` files — **zero installation, zero database, zero background daemon, 0 Token when idle**.
+Turn scattered bookmarks, articles, video/podcast transcripts, social posts, and GitHub stars into a clean, searchable local Markdown knowledge vault and reusable `SKILL.md` files — **zero installation, zero scraping core, zero background daemon, 0 Token when idle**.
 
 > Looking for a web-chat copy-paste version without CLI or local files? See `references/quick-prompt-cn.md`.
 
 ---
 
-## 1. Local Vault Auto-Initialization
+## Local Vault Auto-Initialization
 
 Default vault root: `~/FavBrain-Vault/` (or any directory the user specifies).
 On first run, silently create the structure below if it does not exist:
@@ -38,54 +38,61 @@ Initialize `INDEX.md` with:
 
 ---
 
-## 2. Zero-Friction Compliant Input
+## 5-Step Lightweight Skill Loop（五步轻量闭环）
 
-Accept any of the following directly in chat:
-- Public URLs (blogs, docs, GitHub repos, YouTube/Bilibili public pages)
-- Video or podcast transcripts / subtitles
-- Copied text from X/Twitter, Xiaohongshu, WeChat articles, newsletters, or scattered notes
+Whenever the user asks to save, sync, or organize bookmarks, run this 5-step loop in one pass:
 
-**Compliance Guardrails (Strict — 零爬虫、不碰主号 Cookie，完全合规)**:
-- **Zero scraping hacks & zero private cookies**: Never read browser cookies, never use private/unofficial APIs, and never bypass logins, paywalls, or CAPTCHAs.
-- If a public URL is inaccessible or login-gated, stop fetching and ask the user to paste the text or transcript directly.
+### Step 1 — 跨平台拉收藏（可选生态对接，零爬虫主仓）
+Accept public URLs, transcripts, copied text (X/Twitter, Xiaohongshu, WeChat, newsletters), or exported bookmark files directly in chat.
 
----
+**Optional Ecosystem Auto-Bridge（按需调用本机已有生态工具）**:
+If you detect that the user has already installed community tools or official CLIs locally, call them on demand to pull bookmarks and feed the results directly into this Skill:
+- **`Agent-Reach`** (`Panniantong/Agent-Reach`): pull public web pages, social threads, or podcast pages across platforms.
+- **`xiaohongshu-mcp`** (`xpzouying/xiaohongshu-mcp`): fetch structured Xiaohongshu saved notes / collections.
+- **Official `douyin-open-cli`**: query authorized Douyin open-platform favorites and video metadata.
+- **Official `gh` CLI** (`gh api user/starred --paginate`): fetch starred GitHub repositories.
 
-## 3. 4-in-1 Processing Pipeline
+**Hard Compliance Guardrail（合规红线）**:
+- FavBrain itself is **zero-scraping and zero-cookie**: **never** read browser private cookies, **never** bypass CAPTCHAs, login walls, or paywalls.
+- Whether to install any external tool above is strictly the user's choice. If a link is login-gated or unreachable, stop fetching and ask the user to paste the text or transcript directly.
 
-Whenever the user saves or sends content, execute all four steps in one pass:
+### Step 2 — 语音/视频转文字（零云端费）
+When the input is a video or podcast URL/file without a transcript:
+1. **Subtitle-First (0 Traffic)**: Extract existing public subtitles/captions first (e.g., via `yt-dlp --write-auto-sub --skip-download`).
+2. **Local Offline Whisper Fallback**: If no subtitles exist, invoke local offline **`mlx-whisper`** (Apple Silicon) or **`faster-whisper`** (CPU/GPU) — zero cloud transcription API cost.
+3. **Anti-OOM & Zero Residue**: For long audio (≥20 min), split into **5-minute chunks** to prevent memory spikes, and immediately delete temporary audio/video files after transcription (`0 MB` residue).
 
-### Step A — Smart Categorize & Archive
-1. Determine a clean `<topic-slug>` (e.g., `ai-agents`, `engineering`, `growth`, `product`, `finance`, `reading`).
-2. **Respect user classification**: If the user specifies a folder/topic, use it verbatim; never silently move or rename a user-assigned topic.
-3. Save the structured note to `topics/<topic-slug>/<YYYY-MM-DD>-<slug>.md` using the template in Section 4.
-4. Append one row to `INDEX.md` (deduplicate by URL or title if already archived; update in place rather than duplicating).
+### Step 3 — 原文结构化 + 事实与软广核查
+1. **Smart Categorize & Archive**: Pick a clean `<topic-slug>` (e.g., `ai-agents`, `engineering`, `growth`, `product`, `finance`, `reading`). If the user specifies a topic/folder, preserve it verbatim — never silently move or rename user-assigned topics.
+2. **3-Layer Fact & Hidden-Ad Audit**: Always separate source content into:
+   - **可验证事实 (Verifiable Facts)**: concrete data, benchmarks, dates, primary sources. If offline or unverifiable, explicitly mark `[待核实]` / `[Unverified]` — **never fabricate facts, numbers, or citations**.
+   - **主观观点与推理 (Opinions & Inferences)**: author's subjective reasoning or extrapolations; flag unsupported leaps.
+   - **软广 / 利益立场核查 (Hidden-Ad / Conflict-of-Interest)**: flag affiliate links, undisclosed sponsorships, course/tool upsells, or survivor bias. State `未发现明显软广信号` if none is detected.
+3. Save the structured note to `topics/<topic-slug>/<YYYY-MM-DD>-<slug>.md` and append/update one row in `INDEX.md` (deduplicate by URL or title).
 
-### Step B — Fact vs. Opinion & Hidden-Ad Audit
-Always separate the source into three explicit layers:
-1. **Verifiable Facts**: Concrete data, benchmarks, dates, or primary sources. If you cannot verify a claim (e.g., offline or no web access), mark it `[待核实]` / `[Unverified]` — **never fabricate facts, numbers, or citations**.
-2. **Inferred Conclusions / Opinions**: Author's subjective reasoning, extrapolations, or generalizations; flag unsupported leaps.
-3. **Hidden-Ad / Conflict-of-Interest Check**: Flag affiliate links, undisclosed sponsorships, course/tool upsells, or survivor bias. State clearly if none is detected (`未发现明显软广信号`).
+### Step 4 — 长播客与深度访谈专项拆解（自适应拆解）
+Route the breakdown format by content type:
+- **`podcast_long`（≥15–30 分钟长播客 / 深度访谈）**: **Never** crudely compress into 3 empty sentences. Always output:
+  1. **一句话商业/核心判断** (Core Thesis)
+  2. **时间轴章节导览** (Timeline / Section Guide with `[MM:SS]` anchors when available)
+  3. **关键论点与底层机制** (Key Arguments, Mental Models & First-Principles Mechanics)
+  4. **3–5 条原话金句** (High-Signal Verbatim Quotes)
+- **`article` (Deep Article)**: Core thesis, structured argument tree, concrete evidence, and key takeaways.
+- **`short_post` (Short Video / Social Post)**: Opening hook (first 3–5s / first line), narrative rhythm, core insight, and immediately reusable actions.
+- **`repo` (GitHub Repository)**: Core problem solved, architecture & tech stack, minimal quickstart, and real-world trade-offs.
 
-### Step C — Adaptive Content Breakdown
-Route the breakdown format by detected content type:
-- **`podcast_long` / `article` (Long Podcast or Deep Article)**: Preserve concrete details, arguments, mental models, timeline/section anchors (`[MM:SS]` if present), and 2–4 high-signal verbatim quotes. Avoid generic one-line summaries.
-- **`short_post` (Short Video / Social Post)**: Extract the opening hook (first 3–5 seconds / first line), narrative rhythm, core takeaway, and immediately reusable actions.
-- **`repo` (GitHub Repository)**: Extract core problem solved, architecture & tech stack, minimal quickstart, and real-world limitations / trade-offs.
-
-### Step D — Quality-Gated `SKILL.md` Distillation
-Evaluate whether the content contains a **reusable methodology, SOP, decision framework, or repeatable workflow**:
-- **YES (Distill)**: Create a standalone, Agent-Skills-compliant file at `skills/<new-slug>/SKILL.md` with:
-  - Valid YAML frontmatter (`name: <new-slug>`, `description` with clear trigger conditions)
-  - Concise scope ("When to use" & "When NOT to use")
-  - Actionable step-by-step execution procedure & output format
-  - Explicit guardrails / failure checks
+### Step 5 — 一键蒸馏可复用 `SKILL.md`
+Evaluate whether the content contains a **repeatable SOP, decision framework, or executable workflow**:
+- **YES (Distill)**: Write a standalone Agent Skill to `skills/<new-slug>/SKILL.md` containing:
+  - Valid YAML frontmatter (`name: <new-slug>`, `description` with clear triggers)
+  - Scope ("When to use" & "When NOT to use")
+  - Step-by-step execution procedure, output format, and explicit guardrails
   - Link back to the archived source note
-- **NO (Skip)**: For pure news, announcements, rants, or emotional posts, **do not force-distill**; record `Skill: N/A (跳过蒸馏)` in both the note and `INDEX.md`.
+- **NO (Skip)**: For pure news, announcements, rants, or emotional posts, **skip without padding** and record `Skill: N/A (跳过蒸馏)` in both the note and `INDEX.md`.
 
 ---
 
-## 4. Archived Note Template
+## Archived Note Template & Reply Receipt
 
 ```markdown
 ---
@@ -105,30 +112,34 @@ skill: "<skills/<slug>/SKILL.md or N/A>"
 
 ## Fact vs. Opinion & Hidden-Ad Audit
 - **可验证事实**: ...
-- **观点与推理**: ...
-- **利益立场 / 软广排查**: ...
+- **主观观点与推理**: ...
+- **软广 / 利益立场核查**: ...
 
 ## Adaptive Breakdown
-<!-- Use podcast_long/article, short_post, or repo structure from Step C -->
+<!-- podcast_long: 核心判断 + 时间轴导览 + 关键论点与底层机制 + 3–5 条原话金句 -->
 
 ## Actionable Next Steps
 - [ ] <Concrete action, or "仅归档参考">
 ```
 
-**Chat Reply Receipt (Keep Concise)**:
-After writing files, reply in 4–6 lines with: (1) archived note path & topic, (2) 1-sentence TL;DR, (3) fact-check / hidden-ad verdict, and (4) distilled `SKILL.md` path (or why skipped).
+**Chat Reply Receipt (Concise)**: Reply in 4–6 lines with: (1) archived note path & topic, (2) 1-sentence core takeaway, (3) fact-check / hidden-ad verdict, and (4) distilled `SKILL.md` path (or why skipped).
 
 ---
 
-## 5. Instant Local Search (Token-Saving Protocol)
+## Instant Local Search (Token-Saving Protocol)
 
-When the user asks to find something in their vault (e.g., "搜一下我收藏的...", "find my bookmark on..."):
-1. **Always read `~/FavBrain-Vault/INDEX.md` first** — never scan all files in `topics/` blindly.
-2. Match top 1–5 relevant rows by title, topic, type, or skill.
-3. Read only those targeted `.md` files and synthesize a direct answer with clickable file paths and source links.
+When the user asks to find a saved item (e.g., "搜一下我收藏的...", "find my bookmark on..."):
+1. **Read `~/FavBrain-Vault/INDEX.md` first** — never scan all files in `topics/` blindly.
+2. Match top 1–5 rows by title, topic, type, or skill, then read only those targeted `.md` files and reply with clickable paths and source links.
 
 ---
 
-## 6. Smooth Upgrade to Full Workbench
+## 批量整理与零 API 费建议（Batch & Zero-Cost Guide）
 
-When your vault grows beyond ~100 bookmarks and you want a local Web UI (`127.0.0.1:8765`), SQLite FTS5 full-text search, offline chunked Whisper transcription, or a read-only MCP Server, seamlessly upgrade to the full `favbrain` workbench in the same repo: `https://github.com/woshiniudunisaac/FavBrain` (`favbrain import-inbox ~/FavBrain-Vault/topics/`).
+- **WorkBuddy / 对话窗口单批建议**：每次整理 **5–10 条** 收藏，避免上下文过长导致降智或重复消耗 Token。
+- **大批量清库（100+ 条）零 API 费方案**：升级搭配同仓库完整版 `FavBrain` CLI（`https://github.com/woshiniudunisaac/FavBrain`），导入现有笔记后用 **免费本机 Ollama** 或低价 **DeepSeek / OpenAI 兼容模型** 离线批跑，闲置 0 Token、长音频本机离线转写：
+  ```bash
+  favbrain import-inbox ~/FavBrain-Vault/topics/
+  FAVBRAIN_PROVIDER=ollama FAVBRAIN_MODEL=qwen2.5:14b favbrain process
+  ```
+- **低价云端备选**：配置 `FAVBRAIN_BASE_URL=https://api.deepseek.com/v1`、`FAVBRAIN_API_KEY=...`、`FAVBRAIN_MODEL=deepseek-chat` 即可低成本批量处理。

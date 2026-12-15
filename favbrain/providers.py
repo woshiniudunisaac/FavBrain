@@ -165,6 +165,12 @@ def resolve_provider(provider_name: str | None = None) -> LLMProvider:
     if choice == "mock":
         return MockHeuristicProvider()
 
+    if choice == "ollama":
+        api_key = os.environ.get("FAVBRAIN_API_KEY") or "ollama"
+        base_url = os.environ.get("FAVBRAIN_BASE_URL") or "http://localhost:11434/v1"
+        model = os.environ.get("FAVBRAIN_MODEL") or "qwen2.5:14b"
+        return OpenAICompatibleProvider(api_key=api_key, base_url=base_url, model=model)
+
     if choice == "openai":
         api_key = os.environ.get("FAVBRAIN_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
         if not api_key:
@@ -204,4 +210,4 @@ def resolve_provider(provider_name: str | None = None) -> LLMProvider:
             return resolve_provider("cli")
         return MockHeuristicProvider()
 
-    raise ValueError(f"Unknown provider: {provider_name!r}. Choose from auto, openai, anthropic, gemini, cli, mock.")
+    raise ValueError(f"Unknown provider: {provider_name!r}. Choose from auto, ollama, openai, anthropic, gemini, cli, mock.")

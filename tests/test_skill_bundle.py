@@ -6,9 +6,14 @@ import re
 import unittest
 from pathlib import Path
 
+import favbrain
+from favbrain.providers import OpenAICompatibleProvider, resolve_provider
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_MD = REPO_ROOT / "skills" / "favbrain" / "SKILL.md"
 QUICK_PROMPT_MD = REPO_ROOT / "skills" / "favbrain" / "references" / "quick-prompt-cn.md"
+README_CN_MD = REPO_ROOT / "README_CN.md"
+README_EN_MD = REPO_ROOT / "README.md"
 LEGACY_BRAND = "stash" + "2" + "skill"
 
 
@@ -44,10 +49,22 @@ class TestSkillBundle(unittest.TestCase):
         self.assertIn("save to FavBrain", description)
 
         line_count = len(content.splitlines())
-        self.assertLessEqual(line_count, 220, f"SKILL.md too long: {line_count} lines")
+        self.assertLessEqual(line_count, 230, f"SKILL.md too long: {line_count} lines")
 
         for marker in ("~/FavBrain-Vault/", "INDEX.md", "SKILL.md", "[待核实]"):
             self.assertIn(marker, content)
+
+    def test_ecosystem_and_ollama_guides(self) -> None:
+        for doc in (SKILL_MD, README_CN_MD, README_EN_MD):
+            text = doc.read_text(encoding="utf-8")
+            for marker in ("Agent-Reach", "xiaohongshu-mcp", "FAVBRAIN_PROVIDER=ollama", "Ollama"):
+                self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
+
+    def test_version_and_ollama_provider_shorthand(self) -> None:
+        self.assertEqual(favbrain.__version__, "0.1.2")
+        provider = resolve_provider("ollama")
+        self.assertIsInstance(provider, OpenAICompatibleProvider)
+        self.assertEqual(provider.base_url, "http://localhost:11434/v1")
 
     def test_quick_prompt_is_usable(self) -> None:
         content = QUICK_PROMPT_MD.read_text(encoding="utf-8")

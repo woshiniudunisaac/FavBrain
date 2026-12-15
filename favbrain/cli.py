@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--title", default="", help="Optional title override")
     p_add.add_argument("--no-fetch", action="store_true", help="Save URL metadata without network fetch")
     p_add.add_argument("--process", action="store_true", help="Immediately run 4-in-1 AI processing")
-    p_add.add_argument("--provider", default=None, help="AI provider: auto|openai|anthropic|gemini|cli|mock (default: $FAVBRAIN_PROVIDER or auto)")
+    p_add.add_argument("--provider", default=None, help="AI provider: auto|ollama|openai|anthropic|gemini|cli|mock (default: $FAVBRAIN_PROVIDER or auto)")
 
     # importers
     p_bm = sub.add_parser("import-bookmarks", help="Import Chrome/Safari/Edge Netscape bookmarks HTML")
@@ -81,14 +81,14 @@ def build_parser() -> argparse.ArgumentParser:
     # process
     p_proc = sub.add_parser("process", help="Run 4-in-1 AI pipeline on pending items or a single item")
     p_proc.add_argument("--item-id", type=int, default=None, help="Process a specific item ID")
-    p_proc.add_argument("--provider", default=None, help="AI provider: auto|openai|anthropic|gemini|cli|mock (default: $FAVBRAIN_PROVIDER or auto)")
+    p_proc.add_argument("--provider", default=None, help="AI provider: auto|ollama|openai|anthropic|gemini|cli|mock (default: $FAVBRAIN_PROVIDER or auto)")
     p_proc.add_argument("--limit", type=int, default=20, help="Max pending items to process")
     p_proc.add_argument("--no-auto-distill", action="store_true", help="Skip automatic SKILL.md distillation")
 
     # distill
     p_dist = sub.add_parser("distill", help="Distill a stashed item into a standalone SKILL.md")
     p_dist.add_argument("item_id", type=int, help="Numeric item ID")
-    p_dist.add_argument("--provider", default=None, help="AI provider: auto|openai|anthropic|gemini|cli|mock (default: $FAVBRAIN_PROVIDER or auto)")
+    p_dist.add_argument("--provider", default=None, help="AI provider: auto|ollama|openai|anthropic|gemini|cli|mock (default: $FAVBRAIN_PROVIDER or auto)")
     p_dist.add_argument("--export-dir", default=None, help="Custom directory to export <slug>/SKILL.md")
 
     # search
