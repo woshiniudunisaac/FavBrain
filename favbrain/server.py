@@ -15,8 +15,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from favbrain.ai_engine import distill_skill, process_item, process_pending, summarize_batch_results
+from favbrain.ai_engine import (
+    distill_skill,
+    process_item,
+    process_queue,
+    summarize_batch_results,
+)
+from favbrain.config import validate_limit, validate_offset
 from favbrain.ingest import ingest_url
+from favbrain.patterns import list_patterns, load_pattern
 from favbrain.security import SSRFError
 from favbrain.storage import Storage
 
@@ -143,17 +150,29 @@ def create_server(
                     self._send_json(HTTPStatus.OK, {"folders": storage.list_folders()})
                     return
 
+                if path == "/api/patterns":
+                    patterns = [p.to_dict() for p in list_patterns(storage.config.patterns_dir)]
+                    self._send_json(HTTPStatus.OK, {"patterns": patterns})
+                    return
+
+                if path == "/api/queue":
+                    limit = validate_limit((qs.get("limit") or [None])[0], default=50, minimum=1, maximum=200)
+                    self._send_json(HTTPStatus.OK, storage.get_queue_summary(limit=limit))
+                    return
+
                 if path == "/api/items":
                     platform = (qs.get("platform") or [""])[0] or None
-                    folder_id_str = (qs.get("folder_id") or [""])[0]
-                    folder_id = int(folder_id_str) if folder_id_str.isdigit() else None
+                    folder_id_str = (qs.get("folder_id") or [""])[0].strip()
+                    if folder_id_str and not folder_id_str.isdigit():
+                        raise ValueError("folder_id must be a positive integer")
+                    folder_id = int(folder_id_str) if folder_id_str else None
                     folder_slug = (qs.get("folder_slug") or [""])[0] or None
                     unread_only = (qs.get("unread") or ["0"])[0].lower() in ("1", "true", "yes")
                     has_skill = (qs.get("has_skill") or ["0"])[0].lower() in ("1", "true", "yes")
                     status = (qs.get("status") or [""])[0] or None
                     q = (qs.get("q") or [""])[0] or None
-                    limit = max(1, min(int((qs.get("limit") or ["24"])[0]), 200))
-                    offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                    limit = validate_limit((qs.get("limit") or [None])[0], default=24, minimum=1, maximum=200)
+                    offset = validate_offset((qs.get("offset") or [None])[0], default=0)
                     total = storage.count_items(
                         platform=platform,
                         folder_id=folder_id,
@@ -201,8 +220,8 @@ def create_server(
 
                 if path == "/api/skills":
                     q = (qs.get("q") or [""])[0] or None
-                    limit = max(1, min(int((qs.get("limit") or ["24"])[0]), 200))
-                    offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                    limit = validate_limit((qs.get("limit") or [None])[0], default=24, minimum=1, maximum=200)
+                    offset = validate_offset((qs.get("offset") or [None])[0], default=0)
                     total = storage.count_skills(query=q)
                     skills = storage.list_skills(query=q, limit=limit, offset=offset)
                     self._send_json(
@@ -230,13 +249,15 @@ def create_server(
                 if path == "/api/search":
                     q = (qs.get("q") or [""])[0].strip()
                     platform = (qs.get("platform") or [""])[0] or None
-                    limit = int((qs.get("limit") or ["30"])[0])
+                    limit = validate_limit((qs.get("limit") or [None])[0], default=30, minimum=1, maximum=200)
                     items = storage.list_items(query=q, platform=platform, limit=limit)
                     skills = storage.list_skills(query=q, limit=limit)
                     self._send_json(HTTPStatus.OK, {"query": q, "items": items, "skills": skills})
                     return
 
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
@@ -254,14 +275,37 @@ def create_server(
                         return
                     fetch_network = bool(body.get("fetch_network", True))
                     title_override = str(body.get("title") or "").strip()
-                    res = ingest_url(storage, url, fetch_network=fetch_network, title_override=title_override)
+                    enqueue = bool(body.get("queue", False))
+                    raw_pattern = str(body.get("pattern") or "").strip() or None
+                    validated_pattern: str | None = None
+                    if raw_pattern is not None:
+                        validated_pattern = load_pattern(raw_pattern, patterns_dir=storage.config.patterns_dir).name
+                    res = ingest_url(
+                        storage,
+                        url,
+                        fetch_network=fetch_network,
+                        title_override=title_override,
+                        pattern=validated_pattern,
+                        enqueue=enqueue,
+                    )
                     item = res["item"]
-                    if body.get("process"):
-                        proc = process_item(storage, item["id"], provider_name=provider_name)
+                    if not enqueue and body.get("process"):
+                        proc = process_item(
+                            storage,
+                            item["id"],
+                            provider_name=provider_name,
+                            pattern=validated_pattern,
+                        )
                         item = proc["item"]
                     self._send_json(
                         HTTPStatus.CREATED if res["created"] else HTTPStatus.OK,
-                        {"item": item, "created": res["created"], "hint": res.get("hint", "")},
+                        {
+                            "item": item,
+                            "created": res["created"],
+                            "queued": res.get("queued", False),
+                            "already_processing": res.get("already_processing", False),
+                            "hint": res.get("hint", ""),
+                        },
                     )
                     return
 
@@ -272,10 +316,20 @@ def create_server(
                     self._send_json(HTTPStatus.CREATED, {"folder": folder})
                     return
 
-                if path == "/api/process":
-                    limit = int(body.get("limit") or 20)
+                if path in ("/api/process", "/api/queue/process"):
+                    limit = validate_limit(body.get("limit"), default=20, minimum=1, maximum=200)
                     prov = body.get("provider") or provider_name
-                    results = process_pending(storage, provider_name=prov, limit=limit)
+                    retry_failed = bool(body.get("retry_failed", False))
+                    raw_pattern = str(body.get("pattern") or "").strip() or None
+                    auto_distill = bool(body.get("auto_distill", True))
+                    results = process_queue(
+                        storage,
+                        provider_name=prov,
+                        limit=limit,
+                        retry_failed=retry_failed,
+                        pattern=raw_pattern,
+                        auto_distill=auto_distill,
+                    )
                     counts = summarize_batch_results(results)
                     self._send_json(
                         HTTPStatus.OK,
@@ -285,6 +339,7 @@ def create_server(
                             "succeeded": counts["succeeded"],
                             "partial": counts["partial"],
                             "failed": counts["failed"],
+                            "queue": storage.get_queue_summary()["counts"],
                         },
                     )
                     return
@@ -293,8 +348,18 @@ def create_server(
                 if m_proc:
                     item_id = int(m_proc.group(1))
                     prov = body.get("provider") or provider_name
-                    res = process_item(storage, item_id, provider_name=prov)
-                    self._send_json(HTTPStatus.OK, {"item": res["item"], "route": res["route"], "skill": res["skill"], "error": res.get("error")})
+                    raw_pattern = str(body.get("pattern") or "").strip() or None
+                    res = process_item(storage, item_id, provider_name=prov, pattern=raw_pattern)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "item": res["item"],
+                            "route": res["route"],
+                            "pattern": res["pattern"],
+                            "skill": res["skill"],
+                            "error": res.get("error"),
+                        },
+                    )
                     return
 
                 m_distill = re.fullmatch(r"/api/items/(\d+)/distill", path)

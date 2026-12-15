@@ -139,7 +139,15 @@ class TestServerAndMCP(unittest.TestCase):
         tool_names = {t["name"] for t in responses[1]["result"]["tools"]}
         self.assertEqual(
             tool_names,
-            {"search_stashes", "get_stash_detail", "list_folders", "list_skills", "get_skill_markdown"},
+            {
+                "search_stashes",
+                "get_stash_detail",
+                "list_folders",
+                "list_skills",
+                "get_skill_markdown",
+                "list_patterns",
+                "process_queue",
+            },
         )
 
         # search_stashes

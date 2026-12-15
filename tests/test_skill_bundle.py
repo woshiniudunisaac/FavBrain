@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -51,6 +54,38 @@ class TestSkillBundle(unittest.TestCase):
         self.assertIn("整理收藏", description)
         self.assertIn("save to FavBrain", description)
 
+        # Strict YAML 1.2 validation: unquoted scalar with ': ' breaks YAML parsers
+        fm_block = re.match(r"^---\n(.*?)\n---\n", content, flags=re.DOTALL).group(1)
+        if ": " in description:
+            self.assertTrue(
+                description.startswith('"') and description.endswith('"'),
+                "Frontmatter description containing ': ' must be wrapped in double quotes for YAML 1.2 compliance",
+            )
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            parsed = yaml.safe_load(fm_block)
+            self.assertIsInstance(parsed, dict)
+            self.assertEqual(parsed.get("name"), "favbrain")
+            self.assertIn("整理收藏", parsed.get("description", ""))
+            self.assertIn("save to FavBrain", parsed.get("description", ""))
+        ruby = shutil.which("ruby")
+        if ruby:
+            proc = subprocess.run(
+                [ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+                input=fm_block,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            ruby_parsed = json.loads(proc.stdout)
+            self.assertEqual(ruby_parsed.get("name"), "favbrain")
+            self.assertIn("整理收藏", ruby_parsed.get("description", ""))
+            self.assertIn("save to FavBrain", ruby_parsed.get("description", ""))
+
         line_count = len(content.splitlines())
         self.assertLessEqual(line_count, 230, f"SKILL.md too long: {line_count} lines")
 
@@ -64,7 +99,7 @@ class TestSkillBundle(unittest.TestCase):
                 self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
 
     def test_version_and_ollama_provider_shorthand(self) -> None:
-        self.assertEqual(favbrain.__version__, "0.1.4")
+        self.assertEqual(favbrain.__version__, "0.2.0")
         self.assertIn(
             f'version = "{favbrain.__version__}"',
             PYPROJECT_TOML.read_text(encoding="utf-8"),
@@ -166,6 +201,32 @@ class TestSkillBundle(unittest.TestCase):
         for path in (SKILL_MD, QUICK_PROMPT_MD):
             text = path.read_text(encoding="utf-8").lower()
             self.assertNotIn(LEGACY_BRAND, text, f"Legacy name found in {path}")
+
+    def test_fabric_pattern_routing_and_karakeep_queue_docs(self) -> None:
+        skill_text = SKILL_MD.read_text(encoding="utf-8")
+        for marker in (
+            "Default Trigger Routing & Pattern Pipeline",
+            "extract_wisdom",
+            "viral_teardown",
+            "fact_check",
+            "skill_distill",
+            "--queue",
+        ):
+            self.assertIn(marker, skill_text, f"Missing {marker!r} in SKILL.md")
+
+        for doc in (README_CN_MD, README_EN_MD):
+            text = doc.read_text(encoding="utf-8")
+            for marker in (
+                "extract_wisdom",
+                "viral_teardown",
+                "fact_check",
+                "skill_distill",
+                "favbrain queue",
+                "--retry-failed",
+                "/api/patterns",
+                "/api/queue/process",
+            ):
+                self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
 
 
 if __name__ == "__main__":

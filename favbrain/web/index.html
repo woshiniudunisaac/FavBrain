@@ -23,6 +23,8 @@
           placeholder="Paste article, video, or GitHub URL..."
           required
         />
+        <select id="add-pattern-select" class="pattern-select" aria-label="Analysis Pattern" data-i18n-title="topbar.patternTitle" title="Select Pattern"></select>
+        <button type="button" class="btn btn-secondary" id="queue-url-btn" data-i18n="topbar.queueBtn" data-i18n-title="topbar.queueTitle" title="Fast-capture into queue (no blocking)">+ Queue</button>
         <button type="submit" class="btn btn-primary" id="add-url-btn" data-i18n="topbar.addBtn">+ Add</button>
       </form>
 
@@ -42,8 +44,12 @@
           <input type="checkbox" id="toggle-skill" />
           <span data-i18n="topbar.skillOnly">⚡ Skill</span>
         </label>
-        <button type="button" class="btn btn-secondary" id="process-pending-btn" data-i18n-title="topbar.processTitle" title="Run AI pipeline on pending items">
-          Process Pending
+        <span class="queue-pill hidden" id="queue-status-pill" data-i18n-title="topbar.queuePillTitle" title="Queue state summary"></span>
+        <button type="button" class="btn btn-secondary" id="process-pending-btn" data-i18n-title="topbar.processTitle" title="Run AI pipeline on queued items">
+          Process Queue
+        </button>
+        <button type="button" class="btn btn-danger-soft hidden" id="retry-failed-btn" data-i18n-title="topbar.retryTitle" title="Retry failed and partial items in queue">
+          Retry Failed
         </button>
         <button type="button" class="btn btn-icon lang-toggle-btn" id="lang-toggle-btn" title="Switch language / 切换语言">
           中文
@@ -137,8 +143,9 @@
           <select id="modal-folder-select"></select>
         </label>
         <div class="modal-actions">
+          <select id="modal-pattern-select" class="pattern-select" aria-label="Pattern" title="Select Pattern"></select>
           <button type="button" class="btn btn-secondary" id="modal-read-btn">Mark Read</button>
-          <button type="button" class="btn btn-secondary" id="modal-process-btn" data-i18n="modal.runAiBtn">Run AI</button>
+          <button type="button" class="btn btn-secondary" id="modal-process-btn" data-i18n="modal.runAiBtn">Run Pattern</button>
           <button type="button" class="btn btn-primary" id="modal-distill-btn" data-i18n="modal.distillBtn">⚡ Distill Skill</button>
           <a id="modal-open-url" class="btn btn-ghost" target="_blank" rel="noopener noreferrer" data-i18n="modal.openOriginal">Open Original ↗</a>
         </div>

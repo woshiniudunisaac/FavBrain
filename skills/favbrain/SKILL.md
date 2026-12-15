@@ -1,6 +1,6 @@
 ---
 name: favbrain
-description: Zero-install local bookmark brain and knowledge distiller. Use when the user wants to save, organize, transcribe, fact-check, or break down bookmarks, articles, videos, podcasts, social posts, or GitHub repos, or distill reusable workflows into standalone Agent Skills. Triggers: "整理收藏", "吃灰收藏夹", "核查真伪", "把文章/视频/播客蒸馏成 Skill", "存到 FavBrain", "搜一下我收藏的", "save to FavBrain", "turn bookmark into skill", "fact-check this bookmark".
+description: "Zero-install local bookmark brain and knowledge distiller. Use whenever the user drops a bare URL, bookmark, article, video, podcast, social post, or GitHub repo, or asks to organize, fact-check, extract wisdom, do a viral teardown, or distill into SKILL.md. Triggers: \"整理收藏\", \"吃灰收藏夹\", \"核查真伪\", \"爆款拆解\", \"深度提纯\", \"把文章/视频/播客蒸馏成 Skill\", \"存到 FavBrain\", \"搜一下我收藏的\", \"save to FavBrain\", \"turn bookmark into skill\", \"fact-check this bookmark\", \"extract_wisdom\", \"viral_teardown\"."
 ---
 
 # FavBrain (Lite Skill Edition)
@@ -8,6 +8,22 @@ description: Zero-install local bookmark brain and knowledge distiller. Use when
 Turn scattered bookmarks, articles, video/podcast transcripts, social posts, and GitHub stars into a clean, searchable local Markdown knowledge vault and reusable `SKILL.md` files — **zero installation, zero scraping core, zero background daemon, 0 Token when idle**.
 
 > Looking for a web-chat copy-paste version without CLI or local files? See `references/quick-prompt-cn.md`.
+
+---
+
+## Default Trigger Routing & Pattern Pipeline（默认触发路由 & Pattern 管道表）
+
+**Bare-Link Hard Rule（裸链接强制规则）**：当用户在聊天窗 / WorkBuddy 中直接丢入任意裸链接或原始正文、未额外说明要求时，**默认强制走 `default` 五步闭环管道**——严禁退化成泛泛的 3 句话概括！若用户指令命中下表关键词，则自动切换对应 Pattern：
+
+| Trigger Intent（触发词 / 意图） | Pattern | Pipeline Output & Behavior（输出结构与动作） |
+|---|---|---|
+| 丢入裸链接 /「整理收藏 / 存到 FavBrain」 | **`default`** *(默认)* | 完整五步闭环：拉取/转写 → 归档 + 三层核查 → 自适应拆解 → 条件蒸馏 `SKILL.md` |
+| 「提纯 / 洞察 / 金句 / `extract_wisdom`」 | **`extract_wisdom`** | 深度提纯：`Core Insights` / `Counter-Intuitive Ideas` / `Verbatim Quotes` / `Actionable Items` |
+| 「爆款拆解 / 拆钩子 / 结构节奏 / `viral_teardown`」 | **`viral_teardown`** | 爆款拆解：`Opening Hook Mechanics` / `Pacing & Structure Rhythm` / `Emotional Triggers` / `Reusable Template` |
+| 「核查真伪 / 查软广 / 打假 / `fact_check`」 | **`fact_check`** | 真伪审计：`Trust Verdict` / `Verifiable Facts vs. Opinions` / `Reasoning Gaps & Biases` / `Items Requiring Verification` / `Promo / Hidden-Ad Signals` |
+| 「蒸馏成 Skill / 做成技能 / `skill_distill`」 | **`skill_distill`** | 强制蒸馏：直接输出可执行工作流蓝图并生成独立 `SKILL.md` |
+
+> **Full CLI / Queue Mode**: Plug custom Markdown patterns into `~/.favbrain/patterns/<name>.md`, fast-capture via `favbrain add <url> --queue --pattern <name>`, check queue via `favbrain queue`, and batch-process/retry via `favbrain process --retry-failed` or `favbrain analyze <id> --pattern <name>`.
 
 ---
 
@@ -101,6 +117,7 @@ source: "<URL or pasted-text>"
 date: "<YYYY-MM-DD>"
 topic: "<topic-slug>"
 type: "<podcast_long | article | short_post | repo | note>"
+pattern: "<default | extract_wisdom | viral_teardown | fact_check | skill_distill>"
 verdict: "<可信 | 部分待核实 | 警惕软广>"
 skill: "<skills/<slug>/SKILL.md or N/A>"
 ---

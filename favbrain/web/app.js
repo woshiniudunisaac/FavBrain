@@ -6,13 +6,29 @@ const I18N = {
   en: {
     "page.title": "FavBrain — Local AI-Native Bookmark-to-Skill Workbench",
     "topbar.addPlaceholder": "Paste article, video, or GitHub URL...",
+    "topbar.patternTitle": "Select Pattern",
+    "topbar.queueBtn": "+ Queue",
+    "topbar.queueTitle": "Fast-capture into queue (no blocking)",
     "topbar.addBtn": "+ Add",
     "topbar.searchPlaceholder": "Search stashes & skills...",
     "topbar.unread": "Unread",
     "topbar.skillOnly": "⚡ Skill",
-    "topbar.processBtn": "Process Pending",
-    "topbar.processBtnCount": "Process Pending ({n})",
-    "topbar.processTitle": "Run AI pipeline on pending items",
+    "topbar.queuePillTitle": "Queue state summary",
+    "topbar.processBtn": "Process Queue",
+    "topbar.processBtnCount": "Process Queue ({n})",
+    "topbar.processTitle": "Run AI pipeline on queued items",
+    "topbar.retryBtn": "Retry Failed",
+    "topbar.retryBtnCount": "Retry Failed ({n})",
+    "topbar.retryTitle": "Retry failed and partial items in queue",
+    "queue.queued": "{n} queued",
+    "queue.processing": "{n} processing",
+    "queue.partial": "{n} partial",
+    "queue.failed": "{n} failed",
+    "status.ready": "Ready",
+    "status.processing": "Processing",
+    "status.partial": "Partial",
+    "status.failed": "Failed",
+    "status.queued": "Queued",
     "topbar.themeTitle": "Toggle light/dark theme",
     "topbar.langToggle": "中文",
     "topbar.langTitle": "切换为简体中文",
@@ -56,7 +72,8 @@ const I18N = {
     "modal.folderLabel": "Folder:",
     "modal.markRead": "Mark Read",
     "modal.markUnread": "Mark Unread",
-    "modal.runAiBtn": "Run AI",
+    "modal.runAiBtn": "Run Pattern",
+    "modal.lastError": "Last Error:",
     "modal.distillBtn": "⚡ Distill Skill",
     "modal.openOriginal": "Open Original ↗",
     "modal.tabStructured": "📄 Structured",
@@ -78,14 +95,18 @@ const I18N = {
     "folderModal.cancel": "Cancel",
     "folderModal.create": "Create Folder",
     "toast.addedProcessed": "Added and processed URL!",
+    "toast.addedProcessedPattern": "Added and processed ({pattern})!",
+    "toast.enterUrl": "Enter a URL first.",
+    "toast.queuedUrl": "Queued URL ({pattern})!",
+    "toast.alreadyProcessing": "Item is already processing (not re-queued).",
     "toast.error": "Error: {msg}",
-    "toast.processedBatch": "Processed {n} pending item(s).",
-    "toast.processedPartial": "Processed: {s} succeeded, {p} partial, {f} failed.",
+    "toast.processedBatch": "Processed {n} queued item(s).",
+    "toast.processedPartial": "Queue: {s} ready, {p} partial, {f} failed.",
     "toast.copiedSlug": "Copied {slug}/SKILL.md to clipboard",
     "toast.copiedSkill": "Copied SKILL.md to clipboard!",
     "toast.folderUpdated": "Folder updated & locked.",
-    "toast.runningAi": "Running 4-in-1 AI pipeline...",
-    "toast.aiComplete": "AI processing complete!",
+    "toast.runningAi": "Running pattern '{pattern}'...",
+    "toast.aiComplete": "Pattern '{pattern}' complete!",
     "toast.distilling": "Distilling SKILL.md...",
     "toast.distilled": "SKILL.md distilled & exported!",
     "toast.createdFolder": 'Created folder "{name}"',
@@ -96,13 +117,29 @@ const I18N = {
   zh: {
     "page.title": "FavBrain — 本地 AI 收藏夹整理与技能蒸馏工作台",
     "topbar.addPlaceholder": "粘贴小红书、抖音或 GitHub 链接...",
+    "topbar.patternTitle": "选择拆解 Pattern",
+    "topbar.queueBtn": "+ 秒收入队",
+    "topbar.queueTitle": "毫秒级秒收入队（不阻塞等待解析）",
     "topbar.addBtn": "+ 添加",
     "topbar.searchPlaceholder": "全文检索收藏与技能...",
     "topbar.unread": "仅看未读",
     "topbar.skillOnly": "⚡ 仅看技能",
-    "topbar.processBtn": "批量整理",
-    "topbar.processBtnCount": "批量整理 ({n})",
-    "topbar.processTitle": "对待处理收藏运行四合一 AI 流水线",
+    "topbar.queuePillTitle": "队列状态汇总",
+    "topbar.processBtn": "处理队列",
+    "topbar.processBtnCount": "处理队列 ({n})",
+    "topbar.processTitle": "串行处理队列中的待加工条目",
+    "topbar.retryBtn": "重试失败",
+    "topbar.retryBtnCount": "重试失败 ({n})",
+    "topbar.retryTitle": "重试队列中失败或部分完成的条目",
+    "queue.queued": "{n} 待加工",
+    "queue.processing": "{n} 处理中",
+    "queue.partial": "{n} 部分完成",
+    "queue.failed": "{n} 失败",
+    "status.ready": "已就绪",
+    "status.processing": "处理中",
+    "status.partial": "部分完成",
+    "status.failed": "失败",
+    "status.queued": "排队中",
     "topbar.themeTitle": "切换浅色/深色主题",
     "topbar.langToggle": "EN",
     "topbar.langTitle": "Switch to English",
@@ -146,7 +183,8 @@ const I18N = {
     "modal.folderLabel": "所属文件夹：",
     "modal.markRead": "标记已读",
     "modal.markUnread": "标为未读",
-    "modal.runAiBtn": "运行 AI",
+    "modal.runAiBtn": "按 Pattern 运行",
+    "modal.lastError": "最近报错：",
     "modal.distillBtn": "⚡ 蒸馏 Skill",
     "modal.openOriginal": "打开原文 ↗",
     "modal.tabStructured": "📄 原文结构",
@@ -168,14 +206,18 @@ const I18N = {
     "folderModal.cancel": "取消",
     "folderModal.create": "创建文件夹",
     "toast.addedProcessed": "已添加并完成 AI 处理！",
+    "toast.addedProcessedPattern": "已添加并完成拆解（{pattern}）！",
+    "toast.enterUrl": "请先输入链接。",
+    "toast.queuedUrl": "已秒收入队（{pattern}）！",
+    "toast.alreadyProcessing": "条目正在处理中（未重复入队）。",
     "toast.error": "出错：{msg}",
-    "toast.processedBatch": "已完成 {n} 条待处理收藏。",
-    "toast.processedPartial": "批量整理完成：成功 {s}、部分 {p}、失败 {f}。",
+    "toast.processedBatch": "已完成 {n} 条队列收藏。",
+    "toast.processedPartial": "队列处理完成：就绪 {s}、部分 {p}、失败 {f}。",
     "toast.copiedSlug": "已复制 {slug}/SKILL.md 到剪贴板",
     "toast.copiedSkill": "已复制 SKILL.md 到剪贴板！",
     "toast.folderUpdated": "文件夹已更新并锁定。",
-    "toast.runningAi": "正在运行四合一 AI 流水线...",
-    "toast.aiComplete": "AI 处理完成！",
+    "toast.runningAi": "正在按 '{pattern}' 拆解...",
+    "toast.aiComplete": "Pattern '{pattern}' 处理完成！",
     "toast.distilling": "正在蒸馏 SKILL.md...",
     "toast.distilled": "SKILL.md 已蒸馏并导出！",
     "toast.createdFolder": "已创建文件夹“{name}”",
@@ -243,6 +285,8 @@ const state = {
   folders: [],
   items: [],
   skills: [],
+  patterns: [],
+  queueCounts: null,
   activeItem: null,
   activeTab: "structured",
 };
@@ -398,6 +442,95 @@ async function api(path, options = {}) {
   return data;
 }
 
+function statusBadgeHtml(rawStatus) {
+  const s = String(rawStatus || "queued").toLowerCase();
+  if (s === "ready" || s === "processed") {
+    return `<span class="badge badge-success">${escapeHtml(t("status.ready"))}</span>`;
+  }
+  if (s === "processing") {
+    return `<span class="badge badge-accent">${escapeHtml(t("status.processing"))}</span>`;
+  }
+  if (s === "partial") {
+    return `<span class="badge badge-warn">${escapeHtml(t("status.partial"))}</span>`;
+  }
+  if (s === "failed" || s === "error") {
+    return `<span class="badge badge-danger">${escapeHtml(t("status.failed"))}</span>`;
+  }
+  return `<span class="badge">${escapeHtml(t("status.queued"))}</span>`;
+}
+
+function populatePatternSelect(selectEl, selectedName = "default") {
+  if (!selectEl) return;
+  selectEl.replaceChildren();
+  const list = state.patterns.length
+    ? state.patterns
+    : [{ name: "default", title: "Default (5-Step Full Pipeline)", source: "builtin" }];
+  for (const p of list) {
+    const opt = document.createElement("option");
+    opt.value = p.name;
+    opt.textContent = p.source === "custom" ? `${p.name} (custom)` : p.name;
+    opt.title = p.description || p.title || p.name;
+    if (p.name === selectedName) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+}
+
+async function loadPatterns() {
+  const data = await api("/api/patterns");
+  state.patterns = data.patterns || [];
+  populatePatternSelect($("add-pattern-select"), $("add-pattern-select")?.value || "default");
+  if (state.activeItem) {
+    populatePatternSelect($("modal-pattern-select"), state.activeItem.pattern || "default");
+  } else {
+    populatePatternSelect($("modal-pattern-select"), "default");
+  }
+}
+
+function renderQueueControls(counts) {
+  if (!counts) return;
+  state.queueCounts = counts;
+  const queued = Number(counts.queued || 0);
+  const processing = Number(counts.processing || 0);
+  const failed = Number(counts.failed || 0);
+  const partial = Number(counts.partial || 0);
+
+  const pill = $("queue-status-pill");
+  if (pill) {
+    if (queued > 0 || processing > 0 || failed > 0 || partial > 0) {
+      const parts = [];
+      if (queued > 0) parts.push(t("queue.queued", { n: queued }));
+      if (processing > 0) parts.push(t("queue.processing", { n: processing }));
+      if (partial > 0) parts.push(t("queue.partial", { n: partial }));
+      if (failed > 0) parts.push(t("queue.failed", { n: failed }));
+      pill.textContent = parts.join(" · ");
+      pill.classList.remove("hidden");
+    } else {
+      pill.textContent = "";
+      pill.classList.add("hidden");
+    }
+  }
+
+  $("process-pending-btn").textContent = queued > 0
+    ? t("topbar.processBtnCount", { n: queued })
+    : t("topbar.processBtn");
+
+  const retryBtn = $("retry-failed-btn");
+  if (retryBtn) {
+    const retryTotal = failed + partial;
+    if (retryTotal > 0) {
+      retryBtn.textContent = t("topbar.retryBtnCount", { n: retryTotal });
+      retryBtn.classList.remove("hidden");
+    } else {
+      retryBtn.classList.add("hidden");
+    }
+  }
+}
+
+async function loadQueue() {
+  const q = await api("/api/queue");
+  renderQueueControls(q.counts || {});
+}
+
 function renderOverviewHeader() {
   const ov = state.overview || { total_items: 0, unread_items: 0, pending_items: 0, total_skills: 0 };
   $("stats-pill").textContent = t("topbar.statsPill", {
@@ -405,10 +538,12 @@ function renderOverviewHeader() {
     unread: ov.unread_items || 0,
     skills: ov.total_skills || 0,
   });
-  const pending = Number(ov.pending_items || 0);
-  $("process-pending-btn").textContent = pending > 0
-    ? t("topbar.processBtnCount", { n: pending })
-    : t("topbar.processBtn");
+  renderQueueControls(state.queueCounts || ov.queue || {
+    queued: ov.pending_items || 0,
+    processing: ov.processing_items || 0,
+    partial: ov.partial_items || 0,
+    failed: ov.failed_items || 0,
+  });
 }
 
 function applyLanguage() {
@@ -448,6 +583,9 @@ async function loadOverview() {
   const ov = await api("/api/overview");
   state.overview = ov;
   state.folders = ov.folders || [];
+  if (ov.queue) {
+    state.queueCounts = ov.queue;
+  }
   renderOverviewHeader();
   renderFolders();
 }
@@ -596,9 +734,13 @@ function renderItems() {
           </div>
           <h3 class="card-title" data-open="${item.id}">${escapeHtml(item.title)}</h3>
           <p class="card-summary">${escapeHtml(item.summary || item.url)}</p>
+          ${(item.last_error && (item.status === "failed" || item.status === "error" || item.status === "partial"))
+            ? `<p class="card-error">${escapeHtml(item.last_error)}</p>`
+            : ""}
           <div class="card-footer">
             <div class="card-statuses">
-              ${item.has_structured ? `<span class="badge badge-success">${escapeHtml(t("card.structured"))}</span>` : `<span class="badge">${escapeHtml(t("card.pending"))}</span>`}
+              ${statusBadgeHtml(item.status)}
+              ${item.pattern && item.pattern !== "default" ? `<span class="badge">🧩 ${escapeHtml(item.pattern)}</span>` : ""}
               ${item.has_fact_check ? `<span class="badge">${escapeHtml(t("card.factChecked"))}</span>` : ""}
               ${item.has_skill ? `<span class="badge badge-warn">${escapeHtml(t("card.skill"))}</span>` : ""}
             </div>
@@ -683,12 +825,16 @@ function renderDetailModal() {
 
   $("modal-badges").innerHTML = `
     <span class="badge ${pMeta.badgeClass}">${escapeHtml(pLabel)}</span>
+    ${statusBadgeHtml(item.status)}
+    <span class="badge">🧩 ${escapeHtml(item.pattern || "default")}</span>
     <span class="badge">${escapeHtml(routeLabel)}</span>
     ${item.folder_locked ? `<span class="badge badge-warn">${escapeHtml(t("modal.folderLocked"))}</span>` : ""}
     ${item.skill ? `<span class="badge badge-success">${escapeHtml(t("modal.skillReady"))}</span>` : ""}
   `;
   $("modal-title").textContent = item.title;
   $("modal-meta").textContent = [item.author, item.url].filter(Boolean).join(" · ");
+
+  populatePatternSelect($("modal-pattern-select"), item.pattern || "default");
 
   const sel = $("modal-folder-select");
   sel.innerHTML = state.folders.map((f) => {
@@ -705,8 +851,11 @@ function renderDetailModal() {
   });
 
   const body = $("modal-body");
+  const errBanner = item.last_error
+    ? `<div class="error-banner">${escapeHtml(t("modal.lastError"))} ${escapeHtml(item.last_error)}</div>`
+    : "";
   if (state.activeTab === "structured") {
-    let html = renderSafeMarkdown(item.structured_md);
+    let html = errBanner + renderSafeMarkdown(item.structured_md);
     if (item.transcript_md) {
       html += `<hr /><h3>${escapeHtml(t("modal.archivedTranscript"))}</h3>${renderSafeMarkdown(item.transcript_md)}`;
     } else if (item.raw_text) {
@@ -714,9 +863,9 @@ function renderDetailModal() {
     }
     body.innerHTML = html;
   } else if (state.activeTab === "fact_check") {
-    body.innerHTML = renderSafeMarkdown(item.fact_check_md);
+    body.innerHTML = errBanner + renderSafeMarkdown(item.fact_check_md);
   } else if (state.activeTab === "deconstruct") {
-    body.innerHTML = renderSafeMarkdown(item.deconstruct_md);
+    body.innerHTML = errBanner + renderSafeMarkdown(item.deconstruct_md);
   } else if (state.activeTab === "skill") {
     if (!item.skill) {
       body.innerHTML = `
@@ -785,25 +934,52 @@ function initEvents() {
     $("theme-toggle-btn").textContent = next === "dark" ? "☀️" : "🌙";
   };
 
-  // Add URL
+  // Add URL (immediate process) or fast-capture Queue
   $("add-url-form").onsubmit = async (e) => {
     e.preventDefault();
     const url = $("add-url-input").value.trim();
     if (!url) return;
+    const pattern = $("add-pattern-select")?.value || "default";
     $("add-url-btn").disabled = true;
+    $("queue-url-btn").disabled = true;
     try {
-      const resp = await api("/api/items", { method: "POST", body: JSON.stringify({ url, process: true }) });
+      const resp = await api("/api/items", { method: "POST", body: JSON.stringify({ url, pattern, process: true }) });
       $("add-url-input").value = "";
       if (resp.hint) {
         showToast(resp.hint, 5500);
       } else {
-        showToast(t("toast.addedProcessed"));
+        showToast(t("toast.addedProcessedPattern", { pattern }));
       }
       await Promise.all([loadOverview(), loadItems(), loadSkills()]);
     } catch (err) {
       showToast(t("toast.error", { msg: err.message }));
     } finally {
       $("add-url-btn").disabled = false;
+      $("queue-url-btn").disabled = false;
+    }
+  };
+
+  $("queue-url-btn").onclick = async () => {
+    const url = $("add-url-input").value.trim();
+    if (!url) {
+      showToast(t("toast.enterUrl"));
+      return;
+    }
+    const pattern = $("add-pattern-select")?.value || "default";
+    $("queue-url-btn").disabled = true;
+    try {
+      const resp = await api("/api/items", { method: "POST", body: JSON.stringify({ url, pattern, queue: true }) });
+      if (resp?.already_processing) {
+        showToast(t("toast.alreadyProcessing"));
+      } else {
+        $("add-url-input").value = "";
+        showToast(t("toast.queuedUrl", { pattern }));
+      }
+      await Promise.all([loadOverview(), loadItems()]);
+    } catch (err) {
+      showToast(t("toast.error", { msg: err.message }));
+    } finally {
+      $("queue-url-btn").disabled = false;
     }
   };
 
@@ -844,9 +1020,12 @@ function initEvents() {
     }
   };
 
-  $("process-pending-btn").onclick = async () => {
+  async function triggerQueueProcess(retryFailed) {
     try {
-      const res = await api("/api/process", { method: "POST", body: JSON.stringify({}) });
+      const res = await api("/api/queue/process", {
+        method: "POST",
+        body: JSON.stringify({ retry_failed: retryFailed }),
+      });
       const msg = res.partial || res.failed
         ? t("toast.processedPartial", { s: res.succeeded, p: res.partial, f: res.failed })
         : t("toast.processedBatch", { n: res.succeeded });
@@ -855,7 +1034,10 @@ function initEvents() {
     } catch (err) {
       showToast(t("toast.error", { msg: err.message }));
     }
-  };
+  }
+
+  $("process-pending-btn").onclick = () => triggerQueueProcess(false);
+  $("retry-failed-btn").onclick = () => triggerQueueProcess(true);
 
   $("platform-tabs").querySelectorAll(".tab-btn").forEach((btn) => {
     btn.onclick = () => {
@@ -899,10 +1081,19 @@ function initEvents() {
 
   $("modal-process-btn").onclick = async () => {
     if (!state.activeItem) return;
-    showToast(t("toast.runningAi"));
-    await api(`/api/items/${state.activeItem.id}/process`, { method: "POST", body: JSON.stringify({}) });
-    await Promise.all([loadOverview(), loadItems(), loadSkills(), openItemModal(state.activeItem.id, state.activeTab)]);
-    showToast(t("toast.aiComplete"));
+    const pattern = $("modal-pattern-select")?.value || "default";
+    showToast(t("toast.runningAi", { pattern }));
+    try {
+      await api(`/api/items/${state.activeItem.id}/process`, {
+        method: "POST",
+        body: JSON.stringify({ pattern }),
+      });
+      await Promise.all([loadOverview(), loadItems(), loadSkills(), openItemModal(state.activeItem.id, state.activeTab)]);
+      showToast(t("toast.aiComplete", { pattern }));
+    } catch (err) {
+      showToast(t("toast.error", { msg: err.message }));
+      await Promise.all([loadOverview(), loadItems(), openItemModal(state.activeItem.id, state.activeTab)]);
+    }
   };
 
   $("modal-distill-btn").onclick = async () => {
@@ -933,7 +1124,7 @@ function initEvents() {
 async function boot() {
   initEvents();
   applyLanguage();
-  await Promise.all([loadOverview(), loadItems(), loadSkills()]);
+  await Promise.all([loadPatterns(), loadOverview(), loadQueue(), loadItems(), loadSkills()]);
 }
 
 boot();

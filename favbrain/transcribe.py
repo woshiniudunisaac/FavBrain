@@ -22,7 +22,7 @@ from favbrain.config import (
     MAX_MEDIA_DURATION_SEC,
 )
 from favbrain.security import USER_AGENT, _SafeRedirectHandler, validate_public_url
-from favbrain.storage import Storage
+from favbrain.storage import StaleClaimError, Storage
 
 TIMECODE_RE = re.compile(
     r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,]\d{3}\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,]\d{3}"
@@ -246,6 +246,7 @@ def transcribe_media_to_archive(
     audio_url: str | None = None,
     local_media_path: Path | None = None,
     transcriber_fn: Any = None,
+    expected_claim_token: str | None = None,
 ) -> dict[str, Any]:
     """Subtitle-first transcription with anti-OOM chunked Whisper fallback and guaranteed cleanup.
 
@@ -254,7 +255,11 @@ def transcribe_media_to_archive(
     # 1. Subtitle-first: zero media download!
     if subtitle_text and subtitle_text.strip():
         md = parse_subtitles_to_markdown(subtitle_text, title=title)
-        rel_path = storage.save_transcript(item_id, md)
+        rel_path = storage.save_transcript(
+            item_id,
+            md,
+            expected_claim_token=expected_claim_token,
+        )
         return {
             "ok": True,
             "method": "subtitles",
@@ -286,6 +291,11 @@ def transcribe_media_to_archive(
             "message": "No subtitle or audio source available for transcription.",
         }
 
+    if expected_claim_token is not None and not storage.verify_claim_token(item_id, expected_claim_token):
+        raise StaleClaimError(
+            f"Stale claim token for item {item_id}; refusing local audio download/transcription"
+        )
+
     tmp_dir_obj = tempfile.TemporaryDirectory(prefix="favbrain_media_")
     tmp_dir = Path(tmp_dir_obj.name)
     try:
@@ -310,11 +320,19 @@ def transcribe_media_to_archive(
             chunks = _split_to_wav_chunks(media_file, chunks_dir, chunk_sec=AUDIO_CHUNK_SECONDS)
             lines: list[str] = [f"# Transcript: {title or f'Item {item_id}'}\n"]
             for idx, chunk in enumerate(chunks):
+                if expected_claim_token is not None and not storage.verify_claim_token(item_id, expected_claim_token):
+                    raise StaleClaimError(
+                        f"Stale claim token for item {item_id}; aborting remaining ASR chunks"
+                    )
                 offset_sec = idx * AUDIO_CHUNK_SECONDS
                 lines.extend(_transcribe_wav_chunk(chunk, backend, offset_sec))
             md = "\n".join(lines).strip() + "\n"
 
-        rel_path = storage.save_transcript(item_id, md)
+        rel_path = storage.save_transcript(
+            item_id,
+            md,
+            expected_claim_token=expected_claim_token,
+        )
         return {
             "ok": True,
             "method": backend,

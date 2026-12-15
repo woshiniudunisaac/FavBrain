@@ -12,6 +12,8 @@
   --success-soft: #e6f7f5;
   --warn: #b45309;
   --warn-soft: #fef3c7;
+  --danger: #dc2626;
+  --danger-soft: #fee2e2;
   --xhs-fg: #e11d48;
   --xhs-bg: #ffeef2;
   --douyin-fg: #0e7490;
@@ -46,6 +48,8 @@
   --success-soft: rgba(52, 211, 153, 0.14);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
   --xhs-fg: #fb7185;
   --xhs-bg: rgba(244, 63, 94, 0.16);
   --douyin-fg: #22d3ee;
@@ -183,9 +187,23 @@ body {
 .btn-secondary:hover { border-color: var(--accent); }
 .btn-ghost { background: transparent; color: var(--text-muted); border-color: var(--border); }
 .btn-ghost:hover { color: var(--text); }
+.btn-danger-soft { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.btn-danger-soft:hover { border-color: var(--danger); }
 .btn-icon { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; }
 .lang-toggle-btn { min-width: 44px; font-size: 0.78rem; font-weight: 700; padding: 6px 9px; }
 .btn-mark-read { padding: 5px 10px; font-size: 0.78rem; }
+
+.pattern-select { max-width: 170px; }
+
+.queue-pill {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  border-radius: 999px;
+}
 
 /* Subbar */
 .subbar {
@@ -387,6 +405,7 @@ body {
 .badge-accent { background: var(--accent-soft); color: var(--accent); }
 .badge-success { background: var(--success-soft); color: var(--success); }
 .badge-warn { background: var(--warn-soft); color: var(--warn); }
+.badge-danger { background: var(--danger-soft); color: var(--danger); }
 .badge-xhs { background: var(--xhs-bg); color: var(--xhs-fg); }
 .badge-douyin { background: var(--douyin-bg); color: var(--douyin-fg); }
 .badge-bilibili { background: var(--bilibili-bg); color: var(--bilibili-fg); }
@@ -394,6 +413,26 @@ body {
 .badge-github { background: var(--github-bg); color: var(--github-fg); }
 .badge-youtube { background: var(--youtube-bg); color: var(--youtube-fg); }
 .badge-x { background: var(--x-bg); color: var(--x-fg); }
+
+.card-error {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--danger);
+  background: var(--danger-soft);
+  padding: 5px 8px;
+  border-radius: 6px;
+  word-break: break-word;
+}
+
+.error-banner {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 0.84rem;
+  word-break: break-word;
+}
 
 .unread-dot {
   width: 8px;
