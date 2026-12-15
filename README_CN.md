@@ -1,0 +1,150 @@
+# ⚡ FavBrain（收藏大脑）
+
+[English](./README.md) | **简体中文**
+
+> **别再让 700+ 收藏夹吃灰——在本地将跨平台书签、文章、视频、长播客与 GitHub Stars 转化为结构化知识与可执行的 AI Agent Skills（`SKILL.md`），闲置 0 Token 消耗。**
+
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+[![零核心依赖](https://img.shields.io/badge/%E6%A0%B8%E5%BF%83%E4%BE%9D%E8%B5%96-0%20(%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93)-brightgreen.svg)](#5-%E5%88%86%E9%92%9F%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B)
+
+---
+
+## 为什么做 FavBrain（收藏大脑）？
+
+绝大多数收藏夹都是「只进不出」的吃灰墓地。**FavBrain（收藏大脑）**是一个 **100% 本地运行、零核心依赖的 Python 知识工作台**：
+
+1. **合规多源导入**：支持公开 URL（内置严格 SSRF 防护）、Chrome/Safari/Edge 书签 HTML、X 离线书签 JSON（完整保留 `note_tweet` 长文、`quoted_tweet` 与 X Article）、官方 `gh` CLI（`gh api user/starred`）、官方 `douyin-open-cli` JSON 与 Markdown 收件箱。
+2. **本地零 Token 转写**：字幕优先（0 MB 下载）；无字幕长音频采用 5 分钟切片防 OOM 策略调用本地 `mlx-whisper` / `faster-whisper`，`finally` 保证临时音视频 `0 MB` 残留，转写稿原子压缩归档为 `.md.gz`。
+3. **四合一 AI 处理流水线（BYOK）**：按内容类型智能路由（长播客 `podcast_long` 原文保留 + 时间轴摘要、GitHub `repo` 工程拆解、文章/短视频结构拆解），同时产出 **事实核查与隐形广告检测**、**爆款/结构拆解**，以及 **一键蒸馏独立 `SKILL.md`**（兼容 Cursor / Claude Code / Codex / OpenClaw）。
+4. **三位一体访问**：现代本地 **Web 工作台**（`127.0.0.1:8765`）、AI 原生 **CLI**、以及只读 **MCP Server**。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    A["公开 URL 与离线导出\n(网页/YouTube/B站/播客/\nGitHub gh CLI/X JSON/书签HTML)"] --> B["favbrain.ingest\n(SSRF 防护 + 合规解析器)"]
+    B --> C["favbrain.transcribe\n(字幕优先 + 5分钟切片 Whisper\n-> 原子 .md.gz <= 4 MiB)"]
+    B --> D[("SQLite WAL + FTS5\n~/.favbrain/favbrain.sqlite3")]
+    C --> D
+    D --> E["favbrain.ai_engine (BYOK)\n1. 智能归类 (严格尊重 folder_locked=1)\n2. 事实核查与隐形广告识别\n3. 开头钩子与结构拆解\n4. SKILL.md 技能蒸馏"]
+    E --> D
+    E --> F["导出标准 Agent Skills\n~/.favbrain/skills/<slug>/SKILL.md"]
+    D --> G["本地 Web 工作台\nhttp://127.0.0.1:8765"]
+    D --> H["CLI 命令行\nfavbrain search / distill"]
+    D --> I["只读 MCP Server\nJSON-RPC 2.0 over stdio"]
+```
+
+---
+
+## 5 分钟快速上手
+
+核心运行仅依赖 Python 3.11+ 标准库，无需 C++ 编译环境，Mac / Linux / Windows 开箱即用。
+
+### 1. 克隆并安装
+
+```bash
+git clone https://github.com/woshiniudunisaac/FavBrain.git
+cd FavBrain
+pip install -e .
+```
+
+*（也支持免安装直接运行：`python3 -m favbrain --help`）*
+
+### 2. 一键初始化 Demo 数据（无需 API Key 即可体验）
+
+```bash
+favbrain init --demo
+```
+
+该命令会在 `~/.favbrain/` 下创建本地 SQLite FTS5 数据库，写入 3 条真实感示例收藏（AI 工作流文章、55 分钟系统设计播客、GitHub 开源仓库），并自动蒸馏出 1 份标准 `SKILL.md`。
+
+### 3. 启动本地 Web 工作台
+
+```bash
+favbrain serve
+# 浏览器打开 http://127.0.0.1:8765
+```
+
+也可以直接在终端秒搜：
+
+```bash
+favbrain search "SQLite"
+```
+
+---
+
+## 模型适配（BYOK — 自带模型）
+
+复制 `.env.example` 为 `.env` 即可接入任意主流模型。未配置密钥时默认降级为离线确定性 `mock` 模式，方便零成本体验完整功能。
+
+| 提供商 | 环境变量 | 说明 |
+|---|---|---|
+| **OpenAI / DeepSeek / OpenRouter / Moonshot / Qwen** | `FAVBRAIN_API_KEY`, `FAVBRAIN_BASE_URL`, `FAVBRAIN_MODEL` | 兼容所有 OpenAI `/v1/chat/completions` 接口 |
+| **Ollama（本地免费）** | `FAVBRAIN_API_KEY=ollama`, `FAVBRAIN_BASE_URL=http://localhost:11434/v1`, `FAVBRAIN_MODEL=qwen2.5:14b` | 100% 本地离线推理 |
+| **Anthropic Claude** | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | 原生 Anthropic Messages API |
+| **Google Gemini** | `GEMINI_API_KEY`, `GEMINI_MODEL` | 原生 Gemini REST API |
+| **自定义本地 CLI** | `FAVBRAIN_CLI_CMD` | 通过 stdin/stdout 对接任意本地命令行模型 |
+| **离线 Mock（默认兜底）** | `FAVBRAIN_PROVIDER=mock` | 无需密钥，开箱体验完整 UI 与流程 |
+
+---
+
+## 接入 AI 编程助手（只读 MCP Server）
+
+`favbrain mcp` 通过标准 JSON-RPC 2.0 stdio 暴露 5 个只读工具：
+- `search_stashes(query, platform?, folder?, limit?)`
+- `get_stash_detail(item_id)`
+- `list_folders()`
+- `list_skills(query?)`
+- `get_skill_markdown(slug)`
+
+### Cursor（`.cursor/mcp.json`）
+
+```json
+{
+  "mcpServers": {
+    "favbrain": {
+      "command": "favbrain",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Claude Code
+
+```bash
+claude mcp add favbrain -- favbrain mcp
+```
+
+### Codex（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.favbrain]
+command = "favbrain"
+args = ["mcp"]
+```
+
+---
+
+## 合规与隐私声明
+
+- **100% 本地存储**：所有收藏、`.md.gz` 压缩转写稿与 `SKILL.md` 均保存在本地 `~/.favbrain`（或 `$FAVBRAIN_HOME`），零云端同步、零遥测上报。
+- **零爬虫外挂**：不读取浏览器私人 Cookie、不绕过验证码、不调用非官方私有接口；仅使用带 SSRF 防护的公开网页抓取、可选 `yt-dlp` 公开字幕、官方 `gh` CLI 及用户自主导出的离线文件。
+- **纵深安全防御**：SSRF 防护在首次请求与每一次重定向均拦截内网/回环/链路本地 IP；`.md.gz` 解压强制 4 MiB 上限与路径穿越检查；本地 Web 服务默认仅监听 `127.0.0.1`，前端严格转义防 XSS 并校验 Origin。
+
+---
+
+## 路线图（v0.2）
+
+- **浏览器插件**：在 Chrome / Arc / Safari 中一键收藏并直送本地 `127.0.0.1:8765`。
+- **聊天机器人速存**：支持 Telegram / 飞书 / 手机快捷指令将链接投递至本地 Inbox 自动入库。
+- **创作者雷达**：订阅 RSS / YouTube / GitHub Release，将高频更新沉淀为可持续迭代的 Skills。
+
+---
+
+## 开源协议
+
+MIT — 详见 [LICENSE](./LICENSE)。欢迎通过 [CONTRIBUTING.md](./CONTRIBUTING.md) 参与共建。

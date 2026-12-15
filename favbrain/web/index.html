@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FavBrain — Local AI-Native Bookmark-to-Skill Workbench</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-logo">⚡</span>
+        <span class="brand-name">FavBrain</span>
+        <span class="brand-pill" id="stats-pill">0 stashes · 0 skills</span>
+      </div>
+
+      <form class="add-form" id="add-url-form" autocomplete="off">
+        <input
+          type="url"
+          id="add-url-input"
+          placeholder="Paste article, video, podcast, or GitHub URL..."
+          required
+        />
+        <button type="submit" class="btn btn-primary" id="add-url-btn">+ Add</button>
+      </form>
+
+      <div class="topbar-actions">
+        <input
+          type="search"
+          id="search-input"
+          class="search-box"
+          placeholder="FTS5 search stashes & skills..."
+        />
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggle-unread" />
+          <span>Unread</span>
+        </label>
+        <label class="toggle-chip">
+          <input type="checkbox" id="toggle-skill" />
+          <span>⚡ Skill</span>
+        </label>
+        <button type="button" class="btn btn-secondary" id="process-pending-btn" title="Run AI pipeline on pending items">
+          Process Pending
+        </button>
+        <button type="button" class="btn btn-icon" id="theme-toggle-btn" title="Toggle light/dark theme">
+          🌙
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="subbar">
+    <div class="subbar-inner">
+      <div class="platform-tabs" id="platform-tabs">
+        <button class="tab-btn active" data-platform="all">All</button>
+        <button class="tab-btn" data-platform="web">Web</button>
+        <button class="tab-btn" data-platform="youtube">YouTube</button>
+        <button class="tab-btn" data-platform="bilibili">Bilibili</button>
+        <button class="tab-btn" data-platform="podcast">Podcast</button>
+        <button class="tab-btn" data-platform="github">GitHub</button>
+        <button class="tab-btn" data-platform="x">X</button>
+      </div>
+
+      <div class="view-switcher" id="view-switcher">
+        <button class="view-btn" data-view="folders">📁 Folders</button>
+        <button class="view-btn active" data-view="items">🃏 All Items</button>
+        <button class="view-btn" data-view="skills">⚡ Skills Library</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <div id="active-filter-bar" class="filter-bar hidden"></div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <section id="view-folders" class="view-section hidden">
+      <div class="section-header">
+        <h2>Folders</h2>
+        <button type="button" class="btn btn-primary" id="new-folder-btn">+ New Folder</button>
+      </div>
+      <div class="folder-grid" id="folder-grid"></div>
+    </section>
+
+    <section id="view-items" class="view-section">
+      <div class="item-grid" id="item-grid"></div>
+      <div class="pagination-bar hidden" id="items-pagination">
+        <button type="button" class="btn btn-secondary" id="page-prev-btn">← Prev</button>
+        <span class="muted" id="page-info"></span>
+        <button type="button" class="btn btn-secondary" id="page-next-btn">Next →</button>
+      </div>
+      <div class="empty-state hidden" id="items-empty">
+        <h3>No stashes match this filter</h3>
+        <p>Paste a URL above, import bookmarks via CLI, or run <code>favbrain init --demo</code>.</p>
+      </div>
+    </section>
+
+    <section id="view-skills" class="view-section hidden">
+      <div class="section-header">
+        <h2>Agent Skills Library (SKILL.md)</h2>
+        <span class="muted">Compatible with Cursor · Claude Code · Codex · OpenClaw</span>
+      </div>
+      <div class="skill-grid" id="skill-grid"></div>
+      <div class="pagination-bar hidden" id="skills-pagination">
+        <button type="button" class="btn btn-secondary" id="skill-prev-btn">← Prev</button>
+        <span class="muted" id="skill-page-info"></span>
+        <button type="button" class="btn btn-secondary" id="skill-next-btn">Next →</button>
+      </div>
+      <div class="empty-state hidden" id="skills-empty">
+        <h3>No skills distilled yet</h3>
+        <p>Open any stashed item and click <strong>⚡ Distill Skill</strong> to generate a reusable <code>SKILL.md</code>.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 4-Tab Detail Modal -->
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="modal-badges" id="modal-badges"></div>
+          <h2 id="modal-title"></h2>
+          <div class="modal-meta" id="modal-meta"></div>
+        </div>
+        <button type="button" class="btn btn-icon" id="modal-close-btn" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <label class="folder-picker">
+          <span>Folder:</span>
+          <select id="modal-folder-select"></select>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="modal-read-btn">Mark Read</button>
+          <button type="button" class="btn btn-secondary" id="modal-process-btn">Run AI</button>
+          <button type="button" class="btn btn-primary" id="modal-distill-btn">⚡ Distill Skill</button>
+          <a id="modal-open-url" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">Open Original ↗</a>
+        </div>
+      </div>
+
+      <div class="modal-tabs" id="modal-tabs">
+        <button class="modal-tab active" data-tab="structured">📄 Structured</button>
+        <button class="modal-tab" data-tab="fact_check">🔍 Fact-Check</button>
+        <button class="modal-tab" data-tab="deconstruct">🔥 Structure</button>
+        <button class="modal-tab" data-tab="skill">⚡ Skill (SKILL.md)</button>
+      </div>
+
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- New Folder Modal -->
+  <div id="folder-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <h2>New Folder</h2>
+        <button type="button" class="btn btn-icon" id="folder-modal-close">✕</button>
+      </div>
+      <form id="folder-create-form" class="modal-form">
+        <label>
+          <span>Icon</span>
+          <input type="text" id="new-folder-icon" value="📂" maxlength="4" />
+        </label>
+        <label>
+          <span>Folder Name</span>
+          <input type="text" id="new-folder-name" placeholder="e.g. Prompt Engineering" required />
+        </label>
+        <div class="form-footer">
+          <button type="button" class="btn btn-ghost" id="folder-cancel-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Folder</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

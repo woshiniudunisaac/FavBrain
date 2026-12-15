@@ -1,0 +1,352 @@
+"""Local HTTP Workbench Server (stdlib ThreadingHTTPServer, bound to 127.0.0.1 by default).
+
+Domain: Local Web API & Static UI Server
+IO: Serves static web assets and JSON REST endpoints backed by local SQLite Storage.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from favbrain.ai_engine import distill_skill, process_item, process_pending, summarize_batch_results
+from favbrain.ingest import ingest_url
+from favbrain.security import SSRFError
+from favbrain.storage import Storage
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB JSON payload cap
+LOCAL_ORIGINS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_allowed_origin(origin: str, server_host: str) -> bool:
+    if not origin:
+        return True
+    parsed = urllib.parse.urlparse(origin)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme in ("http", "https") and (host in LOCAL_ORIGINS or host == server_host.lower())
+
+
+def create_server(
+    storage: Storage,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    provider_name: str | None = None,
+) -> ThreadingHTTPServer:
+    """Create a configured ThreadingHTTPServer instance without blocking."""
+
+    class WorkbenchHandler(BaseHTTPRequestHandler):
+        server_version = "favbrain/0.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # Keep server stdout quiet in tests; errors still surface via HTTP status
+            return
+
+        def _send_security_headers(self, *, is_html: bool = False) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if is_html:
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'",
+                )
+
+        def _send_json(self, status: int, payload: Any) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self._send_security_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_static(self, rel_path: str) -> None:
+            target = (WEB_DIR / rel_path).resolve()
+            try:
+                target.relative_to(WEB_DIR.resolve())
+            except ValueError:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden path"})
+                return
+            if not target.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+            body = target.read_bytes()
+            ctype, _ = mimetypes.guess_type(str(target))
+            ctype = ctype or "application/octet-stream"
+            if ctype.startswith(("text/", "application/javascript")):
+                ctype = f"{ctype}; charset=utf-8"
+            self.send_response(HTTPStatus.OK)
+            self._send_security_headers(is_html=target.suffix == ".html")
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length_str = self.headers.get("Content-Length", "0")
+            try:
+                length = int(length_str)
+            except ValueError:
+                raise ValueError("Invalid Content-Length header")
+            if length < 0 or length > MAX_BODY_BYTES:
+                raise ValueError(f"Request body exceeds {MAX_BODY_BYTES} byte limit")
+            if length == 0:
+                return {}
+            raw = self.rfile.read(length)
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON body must be an object")
+            return data
+
+        def _check_csrf(self) -> bool:
+            origin = self.headers.get("Origin", "").strip()
+            if origin and not _is_allowed_origin(origin, host):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-origin mutation blocked"})
+                return False
+            return True
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if path == "/" or path == "/index.html":
+                self._send_static("index.html")
+                return
+            if path.startswith("/static/"):
+                self._send_static(path[len("/static/"):])
+                return
+
+            try:
+                if path == "/api/overview":
+                    self._send_json(HTTPStatus.OK, storage.get_overview())
+                    return
+
+                if path == "/api/folders":
+                    self._send_json(HTTPStatus.OK, {"folders": storage.list_folders()})
+                    return
+
+                if path == "/api/items":
+                    platform = (qs.get("platform") or [""])[0] or None
+                    folder_id_str = (qs.get("folder_id") or [""])[0]
+                    folder_id = int(folder_id_str) if folder_id_str.isdigit() else None
+                    folder_slug = (qs.get("folder_slug") or [""])[0] or None
+                    unread_only = (qs.get("unread") or ["0"])[0].lower() in ("1", "true", "yes")
+                    has_skill = (qs.get("has_skill") or ["0"])[0].lower() in ("1", "true", "yes")
+                    status = (qs.get("status") or [""])[0] or None
+                    q = (qs.get("q") or [""])[0] or None
+                    limit = max(1, min(int((qs.get("limit") or ["24"])[0]), 200))
+                    offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                    total = storage.count_items(
+                        platform=platform,
+                        folder_id=folder_id,
+                        folder_slug=folder_slug,
+                        unread_only=unread_only,
+                        has_skill=has_skill,
+                        status=status,
+                        query=q,
+                    )
+                    items = storage.list_items(
+                        platform=platform,
+                        folder_id=folder_id,
+                        folder_slug=folder_slug,
+                        unread_only=unread_only,
+                        has_skill=has_skill,
+                        status=status,
+                        query=q,
+                        limit=limit,
+                        offset=offset,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "items": items,
+                            "count": len(items),
+                            "total": total,
+                            "limit": limit,
+                            "offset": offset,
+                            "has_more": (offset + len(items)) < total,
+                        },
+                    )
+                    return
+
+                m_item = re.fullmatch(r"/api/items/(\d+)", path)
+                if m_item:
+                    item_id = int(m_item.group(1))
+                    item = storage.get_item(item_id, include_transcript=True)
+                    if not item:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Item not found"})
+                        return
+                    skill = storage.get_skill_by_item(item_id)
+                    item["skill"] = skill
+                    self._send_json(HTTPStatus.OK, {"item": item})
+                    return
+
+                if path == "/api/skills":
+                    q = (qs.get("q") or [""])[0] or None
+                    limit = max(1, min(int((qs.get("limit") or ["24"])[0]), 200))
+                    offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                    total = storage.count_skills(query=q)
+                    skills = storage.list_skills(query=q, limit=limit, offset=offset)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "skills": skills,
+                            "count": len(skills),
+                            "total": total,
+                            "limit": limit,
+                            "offset": offset,
+                            "has_more": (offset + len(skills)) < total,
+                        },
+                    )
+                    return
+
+                m_skill = re.fullmatch(r"/api/skills/([a-z0-9][a-z0-9-]{0,63})", path)
+                if m_skill:
+                    skill = storage.get_skill_by_slug(m_skill.group(1))
+                    if not skill:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Skill not found"})
+                        return
+                    self._send_json(HTTPStatus.OK, {"skill": skill})
+                    return
+
+                if path == "/api/search":
+                    q = (qs.get("q") or [""])[0].strip()
+                    platform = (qs.get("platform") or [""])[0] or None
+                    limit = int((qs.get("limit") or ["30"])[0])
+                    items = storage.list_items(query=q, platform=platform, limit=limit)
+                    skills = storage.list_skills(query=q, limit=limit)
+                    self._send_json(HTTPStatus.OK, {"query": q, "items": items, "skills": skills})
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._check_csrf():
+                return
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                body = self._read_json_body()
+
+                if path == "/api/items":
+                    url = str(body.get("url") or "").strip()
+                    if not url:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Field 'url' is required"})
+                        return
+                    fetch_network = bool(body.get("fetch_network", True))
+                    title_override = str(body.get("title") or "").strip()
+                    res = ingest_url(storage, url, fetch_network=fetch_network, title_override=title_override)
+                    item = res["item"]
+                    if body.get("process"):
+                        proc = process_item(storage, item["id"], provider_name=provider_name)
+                        item = proc["item"]
+                    self._send_json(HTTPStatus.CREATED if res["created"] else HTTPStatus.OK, {"item": item, "created": res["created"]})
+                    return
+
+                if path == "/api/folders":
+                    name = str(body.get("name") or "").strip()
+                    icon = str(body.get("icon") or "📁").strip()
+                    folder = storage.create_folder(name=name, icon=icon)
+                    self._send_json(HTTPStatus.CREATED, {"folder": folder})
+                    return
+
+                if path == "/api/process":
+                    limit = int(body.get("limit") or 20)
+                    prov = body.get("provider") or provider_name
+                    results = process_pending(storage, provider_name=prov, limit=limit)
+                    counts = summarize_batch_results(results)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "processed": counts["succeeded"],
+                            "total": counts["total"],
+                            "succeeded": counts["succeeded"],
+                            "partial": counts["partial"],
+                            "failed": counts["failed"],
+                        },
+                    )
+                    return
+
+                m_proc = re.fullmatch(r"/api/items/(\d+)/process", path)
+                if m_proc:
+                    item_id = int(m_proc.group(1))
+                    prov = body.get("provider") or provider_name
+                    res = process_item(storage, item_id, provider_name=prov)
+                    self._send_json(HTTPStatus.OK, {"item": res["item"], "route": res["route"], "skill": res["skill"], "error": res.get("error")})
+                    return
+
+                m_distill = re.fullmatch(r"/api/items/(\d+)/distill", path)
+                if m_distill:
+                    item_id = int(m_distill.group(1))
+                    prov = body.get("provider") or provider_name
+                    skill = distill_skill(storage, item_id, provider_name=prov)
+                    self._send_json(HTTPStatus.OK, {"skill": skill})
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+            except SSRFError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"SSRF blocked: {exc}"})
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            if not self._check_csrf():
+                return
+            path = urllib.parse.urlparse(self.path).path
+            m_item = re.fullmatch(r"/api/items/(\d+)", path)
+            if not m_item:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+                return
+            try:
+                body = self._read_json_body()
+                item_id = int(m_item.group(1))
+                is_read = body.get("is_read")
+                if is_read is not None:
+                    is_read = bool(is_read)
+                folder_id = body.get("folder_id")
+                if folder_id is not None:
+                    folder_id = int(folder_id)
+                updated = storage.update_item_user_fields(
+                    item_id,
+                    is_read=is_read,
+                    folder_id=folder_id,
+                    lock_folder=True,
+                )
+                if not updated:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Item not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"item": updated})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            if not self._check_csrf():
+                return
+            path = urllib.parse.urlparse(self.path).path
+            m_item = re.fullmatch(r"/api/items/(\d+)", path)
+            if not m_item:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+                return
+            deleted = storage.delete_item(int(m_item.group(1)))
+            if not deleted:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Item not found"})
+                return
+            self._send_json(HTTPStatus.OK, {"deleted": True})
+
+    return ThreadingHTTPServer((host, port), WorkbenchHandler)

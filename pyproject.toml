@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "favbrain"
+version = "0.1.0"
+description = "Local AI-Native Bookmark-to-Skill Workbench — turn cross-platform bookmarks, articles, videos, podcasts, and GitHub stars into structured knowledge and agent-ready SKILL.md files."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+  { name = "FavBrain contributors" }
+]
+keywords = ["bookmarks", "knowledge-base", "agent-skills", "mcp", "sqlite", "fts5", "local-first"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+video = ["yt-dlp>=2024.12.0"]
+transcribe = ["faster-whisper>=1.1.0"]
+apple-silicon = ["mlx-whisper>=0.4.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+favbrain = "favbrain.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/woshiniudunisaac/FavBrain"
+Repository = "https://github.com/woshiniudunisaac/FavBrain"
+Issues = "https://github.com/woshiniudunisaac/FavBrain/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["favbrain*"]
+
+[tool.setuptools.package-data]
+favbrain = ["web/*.html", "web/*.css", "web/*.js"]
