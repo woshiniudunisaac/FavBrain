@@ -343,6 +343,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ValueError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
+        try:
+            limit = validate_limit(args.limit, default=20, minimum=1, maximum=200, field_name="--limit")
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         if args.item_id is not None:
             try:
                 res = process_item(
@@ -370,11 +375,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"  Distilled SKILL.md -> {res['skill']['export_path']}")
             return 0
         else:
-            try:
-                limit = validate_limit(args.limit, default=20, minimum=1, maximum=200, field_name="--limit")
-            except ValueError as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                return 2
             results = process_queue(
                 storage,
                 provider_name=args.provider,

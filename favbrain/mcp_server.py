@@ -234,6 +234,7 @@ class MCPServer:
             prov = str(args.get("provider") or "").strip() or self.provider_name
             pattern = str(args.get("pattern") or "").strip() or None
             try:
+                limit = validate_limit(args.get("limit"), default=10, minimum=1, maximum=50)
                 if args.get("item_id") is not None:
                     res = process_item(
                         self.storage,
@@ -251,7 +252,6 @@ class MCPServer:
                     }
                     return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
 
-                limit = validate_limit(args.get("limit"), default=10, minimum=1, maximum=50)
                 retry_failed = bool(args.get("retry_failed", False))
                 results = process_queue(
                     self.storage,

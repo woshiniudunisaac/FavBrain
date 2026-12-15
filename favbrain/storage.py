@@ -13,9 +13,11 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
 import time
+import uuid
 from collections.abc import Iterator, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,14 @@ LEGACY_STATUS_MAP: dict[str, str] = {
 VALID_QUEUE_STATUSES: frozenset[str] = frozenset({"queued", "processing", "ready", "partial", "failed"})
 
 
+class StaleClaimError(RuntimeError):
+    """Raised when a worker attempts to mutate an item with an expired or superseded claim_token."""
+
+
+_UTC_PRECISE_LOCK = threading.Lock()
+_LAST_UTC_PRECISE_DT: datetime | None = None
+
+
 def normalize_item_status(status: str | None) -> str:
     """Normalize legacy or current item status names into the Karakeep queue state machine."""
     clean = (status or "queued").strip().lower()
@@ -51,7 +61,14 @@ def utc_now() -> str:
 
 
 def utc_now_precise() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    """Return a fixed-width, process-monotonic UTC timestamp with 6-digit microseconds."""
+    global _LAST_UTC_PRECISE_DT
+    with _UTC_PRECISE_LOCK:
+        dt = datetime.now(timezone.utc)
+        if _LAST_UTC_PRECISE_DT is not None and dt <= _LAST_UTC_PRECISE_DT:
+            dt = _LAST_UTC_PRECISE_DT + timedelta(microseconds=1)
+        _LAST_UTC_PRECISE_DT = dt
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
 
 
 def _parse_iso_utc(raw: str) -> datetime | None:
@@ -134,6 +151,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         pattern TEXT NOT NULL DEFAULT 'default',
         last_error TEXT NOT NULL DEFAULT '',
         processing_started_at TEXT NOT NULL DEFAULT '',
+        claim_token TEXT NOT NULL DEFAULT '',
         content_route TEXT NOT NULL DEFAULT 'standard',
         structured_md TEXT NOT NULL DEFAULT '',
         fact_check_md TEXT NOT NULL DEFAULT '',
@@ -329,6 +347,8 @@ class Storage:
             conn.execute(
                 "UPDATE items SET processing_started_at = updated_at WHERE status = 'processing' AND processing_started_at = ''"
             )
+        if "claim_token" not in cols:
+            conn.execute("ALTER TABLE items ADD COLUMN claim_token TEXT NOT NULL DEFAULT ''")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_items_pattern ON items(pattern)")
         conn.execute("UPDATE items SET status = 'queued' WHERE status = 'pending'")
@@ -410,6 +430,7 @@ class Storage:
         status: str = "queued",
         pattern: str | None = None,
         reset_status: bool = False,
+        expected_claim_token: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Atomically insert or update an item by canonical_url. Returns (item_dict, created_bool)."""
         canon = (canonical_url or url).strip()
@@ -432,15 +453,25 @@ class Storage:
 
         # Retry briefly on transient SQLite lock contention under heavy concurrency
         for attempt in range(6):
-            now = datetime.now(timezone.utc).isoformat()
+            now = utc_now_precise()
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     pre = conn.execute(
-                        "SELECT id, status, raw_text, source_meta_json FROM items WHERE canonical_url = ?",
+                        "SELECT id, status, claim_token, raw_text, source_meta_json FROM items WHERE canonical_url = ?",
                         (canon,),
                     ).fetchone()
                     existed = pre is not None
+
+                    if expected_claim_token is not None:
+                        if (
+                            pre is None
+                            or str(pre["status"] or "") != "processing"
+                            or str(pre["claim_token"] or "") != expected_claim_token
+                        ):
+                            raise StaleClaimError(
+                                f"Stale claim token for canonical URL {canon}; refusing to overwrite newer worker state"
+                            )
 
                     # Never allow re-enqueueing to clobber an item currently in active 'processing'
                     if reset_status and pre is not None and str(pre["status"] or "") == "processing":
@@ -473,8 +504,40 @@ class Storage:
                             effective_meta["has_readme"] = True
 
                     effective_meta_json = json.dumps(effective_meta or {}, ensure_ascii=False)
+                    conflict_where = (
+                        "WHERE items.status = 'processing' AND items.claim_token = ?"
+                        if expected_claim_token is not None
+                        else ""
+                    )
+                    sql_params: list[Any] = [
+                        clean_url,
+                        canon,
+                        clean_platform,
+                        clean_title or clean_url,
+                        clean_author,
+                        clean_summary,
+                        effective_raw,
+                        clean_cover,
+                        clean_audio,
+                        clean_dur,
+                        default_folder_id,
+                        norm_status,
+                        clean_pattern,
+                        effective_meta_json,
+                        now,
+                        now,
+                        1 if effective_replace else 0,
+                        has_pattern,
+                        1 if reset_status else 0,
+                        1 if reset_status else 0,
+                        1 if reset_status else 0,
+                        1 if reset_status else 0,
+                        has_meta,
+                    ]
+                    if expected_claim_token is not None:
+                        sql_params.append(expected_claim_token)
                     row = conn.execute(
-                        """
+                        f"""
                         INSERT INTO items (
                             url, canonical_url, platform, title, author, summary, raw_text,
                             cover_url, audio_url, duration_sec, folder_id, folder_locked,
@@ -496,35 +559,18 @@ class Storage:
                             status = CASE WHEN ? = 1 AND items.status != 'processing' THEN excluded.status ELSE items.status END,
                             last_error = CASE WHEN ? = 1 AND items.status != 'processing' THEN '' ELSE items.last_error END,
                             processing_started_at = CASE WHEN ? = 1 AND items.status != 'processing' THEN '' ELSE items.processing_started_at END,
+                            claim_token = CASE WHEN ? = 1 AND items.status != 'processing' THEN '' ELSE items.claim_token END,
                             source_meta_json = CASE WHEN ? = 1 THEN excluded.source_meta_json ELSE items.source_meta_json END,
                             updated_at = excluded.updated_at
+                        {conflict_where}
                         RETURNING *
                         """,
-                        (
-                            clean_url,
-                            canon,
-                            clean_platform,
-                            clean_title or clean_url,
-                            clean_author,
-                            clean_summary,
-                            effective_raw,
-                            clean_cover,
-                            clean_audio,
-                            clean_dur,
-                            default_folder_id,
-                            norm_status,
-                            clean_pattern,
-                            effective_meta_json,
-                            now,
-                            now,
-                            1 if effective_replace else 0,
-                            has_pattern,
-                            1 if reset_status else 0,
-                            1 if reset_status else 0,
-                            1 if reset_status else 0,
-                            has_meta,
-                        ),
+                        sql_params,
                     ).fetchone()
+                    if row is None:
+                        raise StaleClaimError(
+                            f"Stale claim token for canonical URL {canon}; refusing to overwrite newer worker state"
+                        )
                     return dict(row), (not existed)
             except sqlite3.OperationalError as exc:
                 msg = str(exc).lower()
@@ -536,7 +582,11 @@ class Storage:
 
     def get_item(self, item_id: int, include_transcript: bool = False) -> dict[str, Any] | None:
         with self.connect() as conn:
-            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error", "processing_started_at"}
+            cols = (
+                self._items_columns(conn)
+                if self.read_only
+                else {"pattern", "last_error", "processing_started_at", "claim_token"}
+            )
             extra_cols = ""
             if "pattern" not in cols:
                 extra_cols += ", 'default' AS pattern"
@@ -544,6 +594,8 @@ class Storage:
                 extra_cols += ", '' AS last_error"
             if "processing_started_at" not in cols:
                 extra_cols += ", '' AS processing_started_at"
+            if "claim_token" not in cols:
+                extra_cols += ", '' AS claim_token"
             query = f"""
             SELECT
                 i.*{extra_cols},
@@ -564,6 +616,8 @@ class Storage:
         data = dict(row)
         data["pattern"] = data.get("pattern") or "default"
         data["last_error"] = data.get("last_error") or ""
+        data["processing_started_at"] = data.get("processing_started_at") or ""
+        data["claim_token"] = data.get("claim_token") or ""
         data["has_skill"] = bool(data.get("skill_slug"))
         if include_transcript and data.get("transcript_path"):
             try:
@@ -758,21 +812,33 @@ class Storage:
         status: str = "ready",
         pattern: str | None = None,
         error_message: str | None = None,
+        expected_claim_token: str | None = None,
     ) -> dict[str, Any] | None:
-        """Persist AI pipeline output while strictly respecting folder_locked=1."""
+        """Persist AI pipeline output while strictly respecting folder_locked=1 and claim_token fencing."""
         norm_status = normalize_item_status(status)
         err_text = str(error_message or "").strip()
         for attempt in range(6):
-            now = utc_now()
+            now = utc_now_precise()
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     current = conn.execute(
-                        "SELECT folder_id, folder_locked, pattern, processing_started_at, source_meta_json FROM items WHERE id = ?",
+                        "SELECT folder_id, folder_locked, pattern, status, processing_started_at, claim_token, source_meta_json FROM items WHERE id = ?",
                         (item_id,),
                     ).fetchone()
                     if not current:
+                        if expected_claim_token is not None:
+                            raise StaleClaimError(
+                                f"Stale claim token for missing item {item_id}; refusing to save results"
+                            )
                         return None
+                    if expected_claim_token is not None and (
+                        str(current["status"] or "") != "processing"
+                        or str(current["claim_token"] or "") != expected_claim_token
+                    ):
+                        raise StaleClaimError(
+                            f"Stale claim token for item {item_id}; refusing to overwrite newer worker state"
+                        )
                     new_folder_id = current["folder_id"]
                     if not current["folder_locked"] and suggested_folder_slug:
                         folder_row = conn.execute(
@@ -800,13 +866,42 @@ class Storage:
                         else (current["pattern"] or "default")
                     )
                     next_started = (
-                        (current["processing_started_at"] or utc_now_precise())
+                        (str(current["processing_started_at"] or "") or now)
                         if norm_status == "processing"
                         else ""
                     )
+                    next_claim_token = (
+                        (expected_claim_token or str(current["claim_token"] or ""))
+                        if norm_status == "processing"
+                        else ""
+                    )
+                    where_sql = (
+                        "WHERE id = ? AND status = 'processing' AND claim_token = ?"
+                        if expected_claim_token is not None
+                        else "WHERE id = ?"
+                    )
+                    params: list[Any] = [
+                        content_route,
+                        summary,
+                        structured_md,
+                        fact_check_md,
+                        deconstruct_md,
+                        deconstruct_status,
+                        new_folder_id,
+                        norm_status,
+                        next_pattern,
+                        err_text,
+                        next_started,
+                        next_claim_token,
+                        json.dumps(meta, ensure_ascii=False),
+                        now,
+                        item_id,
+                    ]
+                    if expected_claim_token is not None:
+                        params.append(expected_claim_token)
 
-                    conn.execute(
-                        """
+                    cur = conn.execute(
+                        f"""
                         UPDATE items
                         SET content_route = ?,
                             summary = ?,
@@ -819,27 +914,17 @@ class Storage:
                             pattern = ?,
                             last_error = ?,
                             processing_started_at = ?,
+                            claim_token = ?,
                             source_meta_json = ?,
                             updated_at = ?
-                        WHERE id = ?
+                        {where_sql}
                         """,
-                        (
-                            content_route,
-                            summary,
-                            structured_md,
-                            fact_check_md,
-                            deconstruct_md,
-                            deconstruct_status,
-                            new_folder_id,
-                            norm_status,
-                            next_pattern,
-                            err_text,
-                            next_started,
-                            json.dumps(meta, ensure_ascii=False),
-                            now,
-                            item_id,
-                        ),
+                        params,
                     )
+                    if expected_claim_token is not None and int(cur.rowcount or 0) == 0:
+                        raise StaleClaimError(
+                            f"Stale claim token for item {item_id}; refusing to overwrite newer worker state"
+                        )
                 return self.get_item(item_id)
             except sqlite3.OperationalError as exc:
                 msg = str(exc).lower()
@@ -856,21 +941,33 @@ class Storage:
         status: str,
         error_message: str = "",
         pattern: str | None = None,
+        expected_claim_token: str | None = None,
     ) -> dict[str, Any] | None:
         """Update item processing status, last_error, optional pattern, and lease timestamp."""
         norm_status = normalize_item_status(status)
         err_text = str(error_message or "").strip()
         for attempt in range(6):
-            now = utc_now()
+            now = utc_now_precise()
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     current = conn.execute(
-                        "SELECT pattern, processing_started_at, source_meta_json FROM items WHERE id = ?",
+                        "SELECT status, pattern, processing_started_at, claim_token, source_meta_json FROM items WHERE id = ?",
                         (item_id,),
                     ).fetchone()
                     if not current:
+                        if expected_claim_token is not None:
+                            raise StaleClaimError(
+                                f"Stale claim token for missing item {item_id}; refusing status update"
+                            )
                         return None
+                    if expected_claim_token is not None and (
+                        str(current["status"] or "") != "processing"
+                        or str(current["claim_token"] or "") != expected_claim_token
+                    ):
+                        raise StaleClaimError(
+                            f"Stale claim token for item {item_id}; refusing to overwrite newer worker status"
+                        )
                     try:
                         meta = json.loads(current["source_meta_json"] or "{}")
                         if not isinstance(meta, dict):
@@ -887,18 +984,44 @@ class Storage:
                         else (current["pattern"] or "default")
                     )
                     next_started = (
-                        (current["processing_started_at"] or utc_now_precise())
+                        (str(current["processing_started_at"] or "") or now)
                         if norm_status == "processing"
                         else ""
                     )
-                    conn.execute(
-                        """
-                        UPDATE items
-                        SET status = ?, pattern = ?, last_error = ?, processing_started_at = ?, source_meta_json = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (norm_status, next_pattern, err_text, next_started, json.dumps(meta, ensure_ascii=False), now, item_id),
+                    next_claim_token = (
+                        (expected_claim_token or str(current["claim_token"] or ""))
+                        if norm_status == "processing"
+                        else ""
                     )
+                    where_sql = (
+                        "WHERE id = ? AND status = 'processing' AND claim_token = ?"
+                        if expected_claim_token is not None
+                        else "WHERE id = ?"
+                    )
+                    params: list[Any] = [
+                        norm_status,
+                        next_pattern,
+                        err_text,
+                        next_started,
+                        next_claim_token,
+                        json.dumps(meta, ensure_ascii=False),
+                        now,
+                        item_id,
+                    ]
+                    if expected_claim_token is not None:
+                        params.append(expected_claim_token)
+                    cur = conn.execute(
+                        f"""
+                        UPDATE items
+                        SET status = ?, pattern = ?, last_error = ?, processing_started_at = ?, claim_token = ?, source_meta_json = ?, updated_at = ?
+                        {where_sql}
+                        """,
+                        params,
+                    )
+                    if expected_claim_token is not None and int(cur.rowcount or 0) == 0:
+                        raise StaleClaimError(
+                            f"Stale claim token for item {item_id}; refusing to overwrite newer worker status"
+                        )
                 return self.get_item(item_id)
             except sqlite3.OperationalError as exc:
                 msg = str(exc).lower()
@@ -917,13 +1040,13 @@ class Storage:
         """Transition expired 'processing' rows back to 'failed' so they never stay stuck as zombies."""
         for attempt in range(6):
             now_dt = datetime.now(timezone.utc)
-            now = utc_now()
+            now = utc_now_precise()
             reclaimed = 0
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     rows = conn.execute(
-                        "SELECT id, processing_started_at, updated_at, source_meta_json FROM items WHERE status = 'processing'"
+                        "SELECT id, processing_started_at, claim_token, updated_at, source_meta_json FROM items WHERE status = 'processing'"
                     ).fetchall()
                     for row in rows:
                         if not _is_processing_stale(
@@ -943,8 +1066,8 @@ class Storage:
                         cur = conn.execute(
                             """
                             UPDATE items
-                            SET status = 'failed', last_error = ?, processing_started_at = '', source_meta_json = ?, updated_at = ?
-                            WHERE id = ? AND status = 'processing' AND processing_started_at = ?
+                            SET status = 'failed', last_error = ?, processing_started_at = '', claim_token = '', source_meta_json = ?, updated_at = ?
+                            WHERE id = ? AND status = 'processing' AND processing_started_at = ? AND claim_token = ?
                             """,
                             (
                                 error_message,
@@ -952,6 +1075,7 @@ class Storage:
                                 now,
                                 row["id"],
                                 str(row["processing_started_at"] or ""),
+                                str(row["claim_token"] or ""),
                             ),
                         )
                         reclaimed += int(cur.rowcount or 0)
@@ -964,6 +1088,43 @@ class Storage:
                 raise
         raise RuntimeError("Failed to reclaim stale processing items after retries")
 
+    def renew_processing_lease(self, item_id: int, *, claim_token: str) -> bool:
+        """Extend an active worker's processing lease when its claim_token still owns the item."""
+        if not claim_token:
+            return False
+        for attempt in range(6):
+            now = utc_now_precise()
+            try:
+                with self.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    cur = conn.execute(
+                        """
+                        UPDATE items
+                        SET processing_started_at = ?, updated_at = ?
+                        WHERE id = ? AND status = 'processing' AND claim_token = ?
+                        """,
+                        (now, now, item_id, claim_token),
+                    )
+                    return int(cur.rowcount or 0) > 0
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 5:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        return False
+
+    def verify_claim_token(self, item_id: int, claim_token: str) -> bool:
+        """Check whether item_id is currently processing under the given claim_token."""
+        if not claim_token:
+            return False
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM items WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                (item_id, claim_token),
+            ).fetchone()
+        return row is not None
+
     def claim_item_for_processing(
         self,
         item_id: int,
@@ -973,23 +1134,25 @@ class Storage:
         pattern: str | None = None,
         stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
     ) -> dict[str, Any] | None:
-        """Atomically claim an item (or reclaim an expired processing lease) by setting status='processing'."""
+        """Atomically claim an item (or reclaim an expired processing lease) by setting status='processing' and a fresh claim_token."""
         allowed = tuple(allowed_statuses or ("queued", "pending"))
         for attempt in range(6):
             now_dt = datetime.now(timezone.utc)
-            now = utc_now()
-            lease_started = utc_now_precise()
+            now = utc_now_precise()
+            lease_started = now
+            claim_token = uuid.uuid4().hex
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     row = conn.execute(
-                        "SELECT id, status, pattern, processing_started_at, updated_at, source_meta_json FROM items WHERE id = ?",
+                        "SELECT id, status, pattern, processing_started_at, claim_token, updated_at, source_meta_json FROM items WHERE id = ?",
                         (item_id,),
                     ).fetchone()
                     if not row:
                         return None
                     cur_status = str(row["status"] or "")
                     old_started = str(row["processing_started_at"] or "")
+                    old_claim_token = str(row["claim_token"] or "")
                     reclaiming_stale = False
                     if cur_status == "processing":
                         if not _is_processing_stale(
@@ -1020,33 +1183,36 @@ class Storage:
                         cur = conn.execute(
                             """
                             UPDATE items
-                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, source_meta_json = ?, updated_at = ?
-                            WHERE id = ? AND status = 'processing' AND processing_started_at = ?
+                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, claim_token = ?, source_meta_json = ?, updated_at = ?
+                            WHERE id = ? AND status = 'processing' AND processing_started_at = ? AND claim_token = ?
                             """,
-                            (next_pattern, lease_started, json.dumps(meta, ensure_ascii=False), now, item_id, old_started),
+                            (next_pattern, lease_started, claim_token, json.dumps(meta, ensure_ascii=False), now, item_id, old_started, old_claim_token),
                         )
                     elif allow_any_status:
                         cur = conn.execute(
                             """
                             UPDATE items
-                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, source_meta_json = ?, updated_at = ?
+                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, claim_token = ?, source_meta_json = ?, updated_at = ?
                             WHERE id = ? AND status != 'processing'
                             """,
-                            (next_pattern, lease_started, json.dumps(meta, ensure_ascii=False), now, item_id),
+                            (next_pattern, lease_started, claim_token, json.dumps(meta, ensure_ascii=False), now, item_id),
                         )
                     else:
                         placeholders = ", ".join("?" for _ in allowed)
                         cur = conn.execute(
                             f"""
                             UPDATE items
-                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, source_meta_json = ?, updated_at = ?
+                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, claim_token = ?, source_meta_json = ?, updated_at = ?
                             WHERE id = ? AND status IN ({placeholders})
                             """,
-                            (next_pattern, lease_started, json.dumps(meta, ensure_ascii=False), now, item_id, *allowed),
+                            (next_pattern, lease_started, claim_token, json.dumps(meta, ensure_ascii=False), now, item_id, *allowed),
                         )
                     if cur.rowcount == 0:
                         return None
-                return self.get_item(item_id, include_transcript=True)
+                claimed_item = self.get_item(item_id, include_transcript=True)
+                if not claimed_item or str(claimed_item.get("claim_token") or "") != claim_token:
+                    return None
+                return claimed_item
             except sqlite3.OperationalError as exc:
                 msg = str(exc).lower()
                 if ("locked" in msg or "busy" in msg) and attempt < 5:
@@ -1056,7 +1222,7 @@ class Storage:
         raise RuntimeError("Failed to claim item for processing after retries")
 
     def list_queue_items(self, *, include_failed: bool = False, limit: int = 20) -> list[dict[str, Any]]:
-        """List queued (and optionally failed/partial) items in FIFO order for batch processing."""
+        """List queued (and optionally failed/partial) items, strictly prioritizing queued over failed."""
         limit = validate_limit(limit, default=20, minimum=1, maximum=200)
         statuses = ("queued", "pending", "failed", "error", "partial") if include_failed else ("queued", "pending")
         placeholders = ", ".join("?" for _ in statuses)
@@ -1071,7 +1237,10 @@ class Storage:
                     i.status, {pattern_expr}, {error_expr}, i.content_route, i.created_at, i.updated_at
                 FROM items i
                 WHERE i.status IN ({placeholders})
-                ORDER BY i.created_at ASC, i.id ASC
+                ORDER BY
+                    CASE WHEN i.status IN ('queued', 'pending') THEN 0 ELSE 1 END ASC,
+                    CASE WHEN i.status IN ('queued', 'pending') THEN i.created_at ELSE i.updated_at END ASC,
+                    i.id ASC
                 LIMIT ?
                 """,
                 (*statuses, limit),
@@ -1213,19 +1382,35 @@ class Storage:
         description: str,
         markdown: str,
         export_dir: Path | None = None,
+        expected_claim_token: str | None = None,
     ) -> dict[str, Any]:
         base_slug = slugify(slug, fallback="distilled-skill")
         if not SLUG_RE.match(base_slug):
             raise ValueError(f"Invalid skill slug: {base_slug}")
 
         base_dir = (export_dir.expanduser().resolve() if export_dir else self.config.skills_dir.resolve())
-        base_dir.mkdir(parents=True, exist_ok=True)
 
         for attempt in range(6):
             now = utc_now()
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
+                    if expected_claim_token is not None:
+                        if item_id is None:
+                            raise StaleClaimError("Cannot verify claim token without item_id")
+                        owner = conn.execute(
+                            "SELECT status, claim_token FROM items WHERE id = ?",
+                            (item_id,),
+                        ).fetchone()
+                        if (
+                            not owner
+                            or str(owner["status"] or "") != "processing"
+                            or str(owner["claim_token"] or "") != expected_claim_token
+                        ):
+                            raise StaleClaimError(
+                                f"Stale claim token for item {item_id}; refusing to overwrite SKILL.md"
+                            )
+                    base_dir.mkdir(parents=True, exist_ok=True)
                     own_existing = (
                         conn.execute(
                             "SELECT id, slug, export_path FROM skills WHERE item_id = ? LIMIT 1",

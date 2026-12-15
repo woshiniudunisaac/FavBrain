@@ -7,6 +7,7 @@ IO: Invokes configured LLMProvider (or deterministic offline mock) and persists 
 from __future__ import annotations
 
 import re
+import threading
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from favbrain.config import validate_limit
 from favbrain.ingest import hydrate_queued_item
 from favbrain.patterns import PatternSpec, load_pattern
 from favbrain.providers import LLMProvider, MockHeuristicProvider, resolve_provider
-from favbrain.storage import DEFAULT_PROCESSING_LEASE_SEC, Storage, slugify
+from favbrain.storage import DEFAULT_PROCESSING_LEASE_SEC, StaleClaimError, Storage, slugify
 from favbrain.transcribe import detect_local_asr_backend, transcribe_media_to_archive
 
 FOLDER_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
@@ -521,11 +522,16 @@ def distill_skill(
     provider: LLMProvider | None = None,
     provider_name: str | None = None,
     export_dir: Path | None = None,
+    expected_claim_token: str | None = None,
 ) -> dict[str, Any]:
     """Distill a single stashed item into a standalone Agent SKILL.md and export it."""
     item = storage.get_item(item_id, include_transcript=True)
     if not item:
         raise KeyError(f"Item {item_id} not found")
+    if expected_claim_token is not None and not storage.verify_claim_token(item_id, expected_claim_token):
+        raise StaleClaimError(
+            f"Stale claim token for item {item_id}; refusing to distill SKILL.md"
+        )
     llm = provider or resolve_provider(provider_name)
     source_text = _extract_source_text(storage, item)
 
@@ -556,6 +562,7 @@ def distill_skill(
         description=description,
         markdown=md,
         export_dir=export_dir,
+        expected_claim_token=expected_claim_token,
     )
 
 
@@ -708,6 +715,54 @@ def _run_pattern_pipeline(
     return summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status
 
 
+class _LeaseHeartbeat:
+    """Background daemon heartbeat renewing processing_started_at while an active worker runs."""
+
+    def __init__(
+        self,
+        storage: Storage,
+        item_id: int,
+        claim_token: str,
+        *,
+        interval_sec: float,
+    ) -> None:
+        self.storage = storage
+        self.item_id = item_id
+        self.claim_token = claim_token
+        self.interval_sec = float(interval_sec)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.lost_lease = False
+
+    def __enter__(self) -> "_LeaseHeartbeat":
+        if self.claim_token and self.interval_sec > 0:
+            self._thread = threading.Thread(
+                target=self._run,
+                name=f"favbrain-lease-{self.item_id}",
+                daemon=True,
+            )
+            self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_sec):
+            try:
+                renewed = self.storage.renew_processing_lease(
+                    self.item_id,
+                    claim_token=self.claim_token,
+                )
+            except Exception:
+                continue
+            if not renewed:
+                self.lost_lease = True
+                break
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+
 def process_item(
     storage: Storage,
     item_id: int,
@@ -719,6 +774,7 @@ def process_item(
     from_queue: bool = False,
     retry_failed: bool = False,
     stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
+    heartbeat_interval_sec: float | None = None,
 ) -> dict[str, Any]:
     """Run the modular Pattern + Queue AI processing pipeline on a single item."""
     item = storage.get_item(item_id, include_transcript=True)
@@ -765,94 +821,124 @@ def process_item(
             raise RuntimeError(f"Item {item_id} is already processing")
 
     item = claimed
+    claim_token = str(item.get("claim_token") or "")
     resolved_pattern_name = claim_pattern or str(item.get("pattern") or "default")
+    if heartbeat_interval_sec is not None:
+        hb_interval = max(0.0, float(heartbeat_interval_sec))
+    elif stale_after_sec > 0:
+        hb_interval = min(60.0, max(0.05, float(stale_after_sec) / 3.0))
+    else:
+        hb_interval = 0.0
 
     try:
-        if pattern_spec is None:
-            pattern_spec = load_pattern(resolved_pattern_name, patterns_dir=storage.config.patterns_dir)
-            resolved_pattern_name = pattern_spec.name
+        with _LeaseHeartbeat(storage, item_id, claim_token, interval_sec=hb_interval):
+            if pattern_spec is None:
+                pattern_spec = load_pattern(resolved_pattern_name, patterns_dir=storage.config.patterns_dir)
+                resolved_pattern_name = pattern_spec.name
 
-        item = hydrate_queued_item(storage, item)
+            item = hydrate_queued_item(storage, item, claim_token=claim_token)
 
-        # Optional local Whisper fallback when audio_url is present without a transcript yet
-        if item.get("audio_url") and not item.get("transcript_path") and detect_local_asr_backend():
-            try:
-                transcribe_media_to_archive(
-                    storage,
-                    item_id,
-                    title=item.get("title", ""),
-                    audio_url=item["audio_url"],
+            # Optional local Whisper fallback when audio_url is present without a transcript yet
+            if item.get("audio_url") and not item.get("transcript_path") and detect_local_asr_backend():
+                if claim_token and not storage.verify_claim_token(item_id, claim_token):
+                    raise StaleClaimError(
+                        f"Stale claim token for item {item_id}; refusing local audio transcription"
+                    )
+                try:
+                    transcribe_media_to_archive(
+                        storage,
+                        item_id,
+                        title=item.get("title", ""),
+                        audio_url=item["audio_url"],
+                    )
+                    item = storage.get_item(item_id, include_transcript=True) or item
+                except Exception:
+                    pass
+
+            if claim_token and not storage.verify_claim_token(item_id, claim_token):
+                raise StaleClaimError(
+                    f"Stale claim token for item {item_id}; aborting before AI generation"
                 )
-                item = storage.get_item(item_id, include_transcript=True) or item
-            except Exception:
-                pass
 
-        llm = provider or resolve_provider(provider_name)
-        route = classify_route(item)
-        source_text = _extract_source_text(storage, item)
-        folder_slug = suggest_folder_slug(item.get("title", ""), source_text, item.get("platform", "web"))
+            llm = provider or resolve_provider(provider_name)
+            route = classify_route(item)
+            source_text = _extract_source_text(storage, item)
+            folder_slug = suggest_folder_slug(item.get("title", ""), source_text, item.get("platform", "web"))
 
-        summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status = _run_pattern_pipeline(
-            item,
-            llm=llm,
-            route=route,
-            source_text=source_text,
-            pattern_spec=pattern_spec,
-        )
-
-        if pattern_spec.auto_distill_override is True:
-            will_distill = True
-        elif pattern_spec.auto_distill_override is False:
-            will_distill = False
-        else:
-            will_distill = auto_distill and _is_auto_distill_eligible(item, route, source_text)
-
-        skill = None
-        distill_error: str | None = None
-        if will_distill:
-            # Keep status='processing' until distillation completes so concurrent workers cannot claim/re-export
-            updated = storage.save_ai_results(
-                item_id,
-                content_route=route,
-                summary=summary,
-                structured_md=structured_md,
-                fact_check_md=fact_check_md,
-                deconstruct_md=deconstruct_md,
-                deconstruct_status=deconstruct_status,
-                suggested_folder_slug=folder_slug,
-                status="processing",
-                pattern=pattern_spec.name,
+            summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status = _run_pattern_pipeline(
+                item,
+                llm=llm,
+                route=route,
+                source_text=source_text,
+                pattern_spec=pattern_spec,
             )
-            try:
-                skill = distill_skill(storage, item_id, provider=llm)
-            except Exception as distill_exc:
-                distill_error = str(distill_exc)
-                storage.mark_item_status(
-                    item_id,
-                    status="partial",
-                    error_message=f"Skill distillation failed: {distill_exc}",
-                    pattern=pattern_spec.name,
-                )
+
+            if pattern_spec.auto_distill_override is True:
+                will_distill = True
+            elif pattern_spec.auto_distill_override is False:
+                will_distill = False
             else:
-                storage.mark_item_status(
+                will_distill = auto_distill and _is_auto_distill_eligible(item, route, source_text)
+
+            skill = None
+            distill_error: str | None = None
+            if will_distill:
+                # Keep status='processing' until distillation completes so concurrent workers cannot claim/re-export
+                updated = storage.save_ai_results(
                     item_id,
-                    status="ready",
-                    error_message="",
+                    content_route=route,
+                    summary=summary,
+                    structured_md=structured_md,
+                    fact_check_md=fact_check_md,
+                    deconstruct_md=deconstruct_md,
+                    deconstruct_status=deconstruct_status,
+                    suggested_folder_slug=folder_slug,
+                    status="processing",
                     pattern=pattern_spec.name,
+                    expected_claim_token=claim_token,
                 )
-        else:
-            updated = storage.save_ai_results(
-                item_id,
-                content_route=route,
-                summary=summary,
-                structured_md=structured_md,
-                fact_check_md=fact_check_md,
-                deconstruct_md=deconstruct_md,
-                deconstruct_status=deconstruct_status,
-                suggested_folder_slug=folder_slug,
-                status="ready",
-                pattern=pattern_spec.name,
-            )
+                try:
+                    skill = distill_skill(
+                        storage,
+                        item_id,
+                        provider=llm,
+                        expected_claim_token=claim_token,
+                    )
+                except StaleClaimError:
+                    raise
+                except Exception as distill_exc:
+                    distill_error = str(distill_exc)
+                    storage.mark_item_status(
+                        item_id,
+                        status="partial",
+                        error_message=f"Skill distillation failed: {distill_exc}",
+                        pattern=pattern_spec.name,
+                        expected_claim_token=claim_token,
+                    )
+                else:
+                    storage.mark_item_status(
+                        item_id,
+                        status="ready",
+                        error_message="",
+                        pattern=pattern_spec.name,
+                        expected_claim_token=claim_token,
+                    )
+            else:
+                updated = storage.save_ai_results(
+                    item_id,
+                    content_route=route,
+                    summary=summary,
+                    structured_md=structured_md,
+                    fact_check_md=fact_check_md,
+                    deconstruct_md=deconstruct_md,
+                    deconstruct_status=deconstruct_status,
+                    suggested_folder_slug=folder_slug,
+                    status="ready",
+                    pattern=pattern_spec.name,
+                    expected_claim_token=claim_token,
+                )
+    except StaleClaimError:
+        raise
     except Exception as exc:
         try:
             storage.mark_item_status(
@@ -860,6 +946,7 @@ def process_item(
                 status="failed",
                 error_message=str(exc),
                 pattern=resolved_pattern_name,
+                expected_claim_token=claim_token,
             )
         except Exception:
             pass
@@ -884,6 +971,7 @@ def process_queue(
     pattern: str | None = None,
     auto_distill: bool = True,
     stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
+    heartbeat_interval_sec: float | None = None,
 ) -> list[dict[str, Any]]:
     """Process queued items (and optionally failed/partial items) serially without aborting on per-item errors."""
     limit = validate_limit(limit, default=20, minimum=1, maximum=200)
@@ -904,6 +992,7 @@ def process_queue(
                 from_queue=True,
                 retry_failed=retry_failed,
                 stale_after_sec=stale_after_sec,
+                heartbeat_interval_sec=heartbeat_interval_sec,
             )
             if not res.get("skipped"):
                 results.append(res)
@@ -930,6 +1019,7 @@ def process_pending(
     retry_failed: bool = False,
     pattern: str | None = None,
     stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
+    heartbeat_interval_sec: float | None = None,
 ) -> list[dict[str, Any]]:
     """Backward-compatible alias for process_queue()."""
     return process_queue(
@@ -940,6 +1030,7 @@ def process_pending(
         pattern=pattern,
         auto_distill=auto_distill,
         stale_after_sec=stale_after_sec,
+        heartbeat_interval_sec=heartbeat_interval_sec,
     )
 
 

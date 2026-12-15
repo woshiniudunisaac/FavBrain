@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from favbrain.security import SSRFError, safe_fetch_bytes, validate_public_url
-from favbrain.storage import README_SECTION_MARKER, Storage
+from favbrain.storage import README_SECTION_MARKER, StaleClaimError, Storage
 from favbrain.transcribe import transcribe_media_to_archive
 
 URL_RE = re.compile(r"https?://[^\s<>()\"'\]]+")
@@ -402,6 +402,7 @@ def ingest_url(
     pattern: str | None = None,
     enqueue: bool = False,
     needs_fetch: bool | None = None,
+    expected_claim_token: str | None = None,
 ) -> dict[str, Any]:
     """Validate and ingest a single public URL into local SQLite storage.
 
@@ -540,9 +541,12 @@ def ingest_url(
         duration_sec=int(extracted.get("duration_sec") or 0),
         source_meta=meta,
         pattern=clean_pattern,
+        expected_claim_token=expected_claim_token,
     )
 
     transcription: dict[str, Any] | None = None
+    if expected_claim_token and not storage.verify_claim_token(item["id"], expected_claim_token):
+        raise StaleClaimError(f"Stale claim token for item {item['id']}; refusing transcription update")
     if subtitle_text.strip():
         transcription = transcribe_media_to_archive(
             storage,
@@ -572,7 +576,12 @@ def ingest_url(
     }
 
 
-def hydrate_queued_item(storage: Storage, item: dict[str, Any]) -> dict[str, Any]:
+def hydrate_queued_item(
+    storage: Storage,
+    item: dict[str, Any],
+    *,
+    claim_token: str | None = None,
+) -> dict[str, Any]:
     """Fetch deferred web/media content for fast-captured queued items before AI processing."""
     try:
         meta = json.loads(item.get("source_meta_json") or "{}")
@@ -588,6 +597,10 @@ def hydrate_queued_item(storage: Storage, item: dict[str, Any]) -> dict[str, Any
         and not item.get("transcript_path")
         and raw_url.startswith(("http://", "https://"))
     ):
+        if claim_token and not storage.verify_claim_token(item["id"], claim_token):
+            raise StaleClaimError(
+                f"Stale claim token for item {item['id']}; refusing deferred network hydration"
+            )
         ingest_url(
             storage,
             raw_url,
@@ -595,6 +608,7 @@ def hydrate_queued_item(storage: Storage, item: dict[str, Any]) -> dict[str, Any
             title_override=str(meta.get("title_override") or ""),
             pattern=str(item.get("pattern") or "default"),
             enqueue=False,
+            expected_claim_token=claim_token,
         )
         return storage.get_item(item["id"], include_transcript=True) or item
     return item

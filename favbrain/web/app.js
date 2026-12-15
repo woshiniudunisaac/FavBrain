@@ -98,6 +98,7 @@ const I18N = {
     "toast.addedProcessedPattern": "Added and processed ({pattern})!",
     "toast.enterUrl": "Enter a URL first.",
     "toast.queuedUrl": "Queued URL ({pattern})!",
+    "toast.alreadyProcessing": "Item is already processing (not re-queued).",
     "toast.error": "Error: {msg}",
     "toast.processedBatch": "Processed {n} queued item(s).",
     "toast.processedPartial": "Queue: {s} ready, {p} partial, {f} failed.",
@@ -208,6 +209,7 @@ const I18N = {
     "toast.addedProcessedPattern": "已添加并完成拆解（{pattern}）！",
     "toast.enterUrl": "请先输入链接。",
     "toast.queuedUrl": "已秒收入队（{pattern}）！",
+    "toast.alreadyProcessing": "条目正在处理中（未重复入队）。",
     "toast.error": "出错：{msg}",
     "toast.processedBatch": "已完成 {n} 条队列收藏。",
     "toast.processedPartial": "队列处理完成：就绪 {s}、部分 {p}、失败 {f}。",
@@ -966,9 +968,13 @@ function initEvents() {
     const pattern = $("add-pattern-select")?.value || "default";
     $("queue-url-btn").disabled = true;
     try {
-      await api("/api/items", { method: "POST", body: JSON.stringify({ url, pattern, queue: true }) });
-      $("add-url-input").value = "";
-      showToast(t("toast.queuedUrl", { pattern }));
+      const resp = await api("/api/items", { method: "POST", body: JSON.stringify({ url, pattern, queue: true }) });
+      if (resp?.already_processing) {
+        showToast(t("toast.alreadyProcessing"));
+      } else {
+        $("add-url-input").value = "";
+        showToast(t("toast.queuedUrl", { pattern }));
+      }
       await Promise.all([loadOverview(), loadItems()]);
     } catch (err) {
       showToast(t("toast.error", { msg: err.message }));

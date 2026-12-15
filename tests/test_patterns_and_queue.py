@@ -7,11 +7,13 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -22,11 +24,11 @@ from unittest import mock
 from favbrain.ai_engine import process_item, process_queue
 from favbrain.cli import main as cli_main
 from favbrain.config import AppConfig
-from favbrain.ingest import ingest_url
+from favbrain.ingest import hydrate_queued_item, ingest_url
 from favbrain.mcp_server import MCPServer
 from favbrain.patterns import MAX_PATTERN_BYTES, list_patterns, load_pattern
 from favbrain.server import create_server
-from favbrain.storage import Storage
+from favbrain.storage import StaleClaimError, Storage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -916,6 +918,403 @@ class TestPatternsAndQueue(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+    def test_fencing_token_blocks_stale_worker_overwrite_and_heartbeat_keeps_active_lease(self) -> None:
+        # Part A: Blocked worker 1 wakes after lease expiry (>600s) and takeover by worker 2;
+        # worker 1's claim_token must fence off DB saves, status updates, hydration, and SKILL.md export.
+        long_workflow_text = (
+            "Step-by-step reproducible AI workflow checklist for agent automation, evaluation harness, "
+            "prompt debugging, deployment verification, monitoring alerts, rollback recovery, and caching. "
+            * 4
+        )
+        item, _ = self.storage.upsert_item(
+            url="https://example.com/fencing-race",
+            platform="web",
+            title="Fencing Token Workflow Guide",
+            raw_text=long_workflow_text,
+            status="queued",
+            pattern="extract_wisdom",
+        )
+        item_id = item["id"]
+
+        entered = threading.Event()
+        release = threading.Event()
+        worker1_exc: list[BaseException] = []
+
+        class BlockingProvider:
+            name = "blocking-mock"
+
+            def generate(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2) -> str:
+                entered.set()
+                release.wait(timeout=5)
+                return "## Stale Output\n\n- Old extract_wisdom result from frozen worker"
+
+        t1 = threading.Thread(
+            target=lambda: self._capture_exc(
+                worker1_exc,
+                process_item,
+                self.storage,
+                item_id,
+                provider=BlockingProvider(),
+                pattern="extract_wisdom",
+                from_queue=True,
+                stale_after_sec=600.0,
+                heartbeat_interval_sec=0.0,
+            ),
+            daemon=True,
+        )
+        t1.start()
+        self.assertTrue(entered.wait(timeout=3), "Worker 1 did not enter BlockingProvider.generate")
+
+        inflight = self.storage.get_item(item_id)
+        self.assertIsNotNone(inflight)
+        self.assertEqual(inflight["status"], "processing")
+        stale_token = inflight["claim_token"]
+        self.assertTrue(stale_token)
+        self.assertTrue(self.storage.verify_claim_token(item_id, stale_token))
+
+        # Simulate Worker 1 stalling for 601 seconds beyond default 600s lease
+        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=601)).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+        with self.storage.connect() as conn:
+            conn.execute(
+                "UPDATE items SET processing_started_at = ?, updated_at = ? WHERE id = ?",
+                (expired_iso, expired_iso, item_id),
+            )
+
+        # Worker 2 takes over directly (or after queue reclaim) with fact_check pattern and succeeds + exports SKILL.md
+        res2 = process_item(
+            self.storage,
+            item_id,
+            provider_name="mock",
+            pattern="fact_check",
+            from_queue=True,
+            stale_after_sec=600.0,
+        )
+        self.assertFalse(res2.get("skipped"))
+        after_w2 = self.storage.get_item(item_id)
+        self.assertEqual(after_w2["status"], "ready")
+        self.assertEqual(after_w2["pattern"], "fact_check")
+        self.assertEqual(after_w2["claim_token"], "")
+        self.assertIsNotNone(res2["skill"])
+        skill_path = Path(res2["skill"]["export_path"])
+        self.assertTrue(skill_path.is_file())
+        skill_md_before = skill_path.read_text(encoding="utf-8")
+
+        # Direct low-level fencing checks while/after Worker 2 holds or completes lease
+        with self.assertRaises(StaleClaimError):
+            self.storage.save_skill(
+                item_id=item_id,
+                slug=res2["skill"]["slug"],
+                name="clobbered",
+                description="should fail",
+                markdown="---\nname: clobbered\ndescription: bad\n---\nclobbered\n",
+                expected_claim_token=stale_token,
+            )
+        with self.assertRaises(StaleClaimError):
+            self.storage.save_ai_results(
+                item_id,
+                content_route="standard",
+                summary="stale summary",
+                structured_md="stale md",
+                fact_check_md="",
+                deconstruct_md="",
+                deconstruct_status="done",
+                expected_claim_token=stale_token,
+            )
+        with self.assertRaises(StaleClaimError):
+            self.storage.mark_item_status(
+                item_id,
+                status="failed",
+                error_message="stale failure",
+                expected_claim_token=stale_token,
+            )
+        self.assertFalse(self.storage.renew_processing_lease(item_id, claim_token=stale_token))
+
+        # Wake frozen Worker 1: it must fail with StaleClaimError and never overwrite DB or SKILL.md
+        release.set()
+        t1.join(timeout=5)
+        self.assertEqual(len(worker1_exc), 1)
+        self.assertIsInstance(worker1_exc[0], StaleClaimError)
+
+        final_item = self.storage.get_item(item_id)
+        self.assertEqual(final_item["status"], "ready")
+        self.assertEqual(final_item["pattern"], "fact_check")
+        self.assertEqual(final_item["structured_md"], after_w2["structured_md"])
+        self.assertEqual(skill_path.read_text(encoding="utf-8"), skill_md_before)
+
+        # Also verify hydrate_queued_item refuses hydration if claim_token is stale
+        needs_fetch_item, _ = self.storage.upsert_item(
+            url="https://example.com/hydrate-fence",
+            platform="web",
+            title="Queued",
+            source_meta={"needs_fetch": True},
+            status="queued",
+            reset_status=True,
+        )
+        with mock.patch("favbrain.ingest.safe_fetch_bytes") as mock_fetch:
+            with self.assertRaises(StaleClaimError):
+                hydrate_queued_item(self.storage, needs_fetch_item, claim_token="deadbeef" * 4)
+            mock_fetch.assert_not_called()
+
+        # Part B: Healthy long task with active heartbeat keeps lease alive past stale_after_sec
+        slow_item, _ = self.storage.upsert_item(
+            url="https://example.com/active-heartbeat",
+            platform="web",
+            title="Long Active Task",
+            raw_text="Active worker step 1 validation.",
+            status="queued",
+        )
+        hb_entered = threading.Event()
+        hb_done: list[dict] = []
+
+        class SlowHealthyProvider:
+            name = "slow-healthy"
+
+            def generate(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2) -> str:
+                hb_entered.set()
+                time.sleep(0.45)
+                return "## Healthy Result\n\n- Completed cleanly with active lease renewal."
+
+        t_hb = threading.Thread(
+            target=lambda: hb_done.append(
+                process_item(
+                    self.storage,
+                    slow_item["id"],
+                    provider=SlowHealthyProvider(),
+                    from_queue=True,
+                    auto_distill=False,
+                    stale_after_sec=0.25,
+                    heartbeat_interval_sec=0.06,
+                )
+            ),
+            daemon=True,
+        )
+        t_hb.start()
+        self.assertTrue(hb_entered.wait(timeout=3))
+        # Wait past stale_after_sec (0.25s) while heartbeat is actively renewing every 0.06s
+        time.sleep(0.32)
+        self.assertEqual(self.storage.reclaim_stale_processing(stale_after_sec=0.25), 0)
+        self.assertIsNone(
+            self.storage.claim_item_for_processing(
+                slow_item["id"],
+                allowed_statuses=("queued", "failed"),
+                stale_after_sec=0.25,
+            )
+        )
+        t_hb.join(timeout=5)
+        self.assertEqual(len(hb_done), 1)
+        self.assertEqual(hb_done[0]["item"]["status"], "ready")
+        self.assertEqual(self.storage.get_item(slow_item["id"])["claim_token"], "")
+
+    @staticmethod
+    def _capture_exc(bucket: list[BaseException], fn, *args, **kwargs) -> None:
+        try:
+            fn(*args, **kwargs)
+        except BaseException as exc:
+            bucket.append(exc)
+
+    def test_retry_failed_prioritizes_queued_and_rotates_failed_fairly(self) -> None:
+        # Two older items fail on missing custom patterns; a third healthy item is queued later.
+        fail_1, _ = self.storage.upsert_item(
+            url="https://example.com/missing-1",
+            platform="web",
+            title="Missing Pattern 1",
+            raw_text="Body 1",
+            status="queued",
+            pattern="missing_pat_1",
+        )
+        fail_2, _ = self.storage.upsert_item(
+            url="https://example.com/missing-2",
+            platform="web",
+            title="Missing Pattern 2",
+            raw_text="Body 2",
+            status="queued",
+            pattern="missing_pat_2",
+        )
+        # Seed both into failed state in order fail_1 -> fail_2
+        process_queue(self.storage, provider_name="mock", limit=10)
+        self.assertEqual(self.storage.get_item(fail_1["id"])["status"], "failed")
+        self.assertEqual(self.storage.get_item(fail_2["id"])["status"], "failed")
+
+        # Now add a newer healthy queued item
+        healthy_q, _ = self.storage.upsert_item(
+            url="https://example.com/healthy-queued",
+            platform="web",
+            title="Healthy Queued Item",
+            raw_text="Actionable workflow insight for developers.",
+            status="queued",
+            pattern="default",
+        )
+
+        # Round 1: --retry-failed --limit 1 must prioritize queued over earlier failed items!
+        r1 = process_queue(self.storage, provider_name="mock", limit=1, retry_failed=True, auto_distill=False)
+        self.assertEqual(len(r1), 1)
+        self.assertEqual(r1[0]["item"]["id"], healthy_q["id"])
+        self.assertEqual(r1[0]["item"]["status"], "ready")
+
+        # Round 2: next --retry-failed --limit 1 picks oldest updated failed item (fail_1), which re-fails to tail
+        r2 = process_queue(self.storage, provider_name="mock", limit=1, retry_failed=True, auto_distill=False)
+        self.assertEqual(len(r2), 1)
+        self.assertEqual(r2[0]["item"]["id"], fail_1["id"])
+        self.assertEqual(self.storage.get_item(fail_1["id"])["status"], "failed")
+
+        # Round 3: next --retry-failed --limit 1 rotates fairly to fail_2 instead of starving on fail_1!
+        r3 = process_queue(self.storage, provider_name="mock", limit=1, retry_failed=True, auto_distill=False)
+        self.assertEqual(len(r3), 1)
+        self.assertEqual(r3[0]["item"]["id"], fail_2["id"])
+        self.assertEqual(self.storage.get_item(fail_2["id"])["status"], "failed")
+
+        # Round 4: materialize missing_pat_1 and confirm rotation wraps cleanly back to fail_1 and succeeds
+        (self.config.patterns_dir / "missing_pat_1.md").write_text(
+            "# Fixed Pattern 1\nExtract key insights.\n",
+            encoding="utf-8",
+        )
+        r4 = process_queue(self.storage, provider_name="mock", limit=1, retry_failed=True, auto_distill=False)
+        self.assertEqual(len(r4), 1)
+        self.assertEqual(r4[0]["item"]["id"], fail_1["id"])
+        self.assertEqual(r4[0]["item"]["status"], "ready")
+
+    def test_item_id_with_invalid_limit_rejected_in_cli_and_mcp(self) -> None:
+        item, _ = self.storage.upsert_item(
+            url="https://example.com/item-limit-check",
+            platform="web",
+            title="Item Limit Check",
+            raw_text="Ensure --item-id never bypasses --limit validation.",
+            status="queued",
+        )
+        item_id = item["id"]
+
+        for bad_limit in ("0", "-1", "201"):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = cli_main([
+                    "--data-dir", str(self.config.data_dir),
+                    "process", "--item-id", str(item_id), "--limit", bad_limit, "--provider", "mock",
+                ])
+            self.assertEqual(rc, 2, f"Expected CLI exit code 2 for --item-id with --limit={bad_limit}")
+            self.assertEqual(self.storage.get_item(item_id)["status"], "queued")
+
+        mcp_reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "process_queue", "arguments": {"item_id": item_id, "limit": 0}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "process_queue", "arguments": {"item_id": item_id, "limit": -3}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "process_queue", "arguments": {"item_id": item_id, "limit": 99}}},
+        ]
+        mcp_in = io.BytesIO(("\n".join(json.dumps(r) for r in mcp_reqs) + "\n").encode("utf-8"))
+        mcp_out = io.BytesIO()
+        MCPServer(self.storage, provider_name="mock").serve_stdio(stdin=mcp_in, stdout=mcp_out)
+        mcp_resps = [json.loads(ln) for ln in mcp_out.getvalue().decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(mcp_resps), 3)
+        for resp in mcp_resps:
+            self.assertTrue(resp["result"].get("isError"), f"Expected isError=True for {resp}")
+        self.assertEqual(self.storage.get_item(item_id)["status"], "queued")
+
+        # Valid limit=1 with item_id succeeds via MCP too
+        mcp_ok_in = io.BytesIO(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "process_queue", "arguments": {"item_id": item_id, "limit": 1}},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        mcp_ok_out = io.BytesIO()
+        MCPServer(self.storage, provider_name="mock").serve_stdio(stdin=mcp_ok_in, stdout=mcp_ok_out)
+        ok_resp = json.loads(mcp_ok_out.getvalue().decode("utf-8").splitlines()[0])
+        self.assertFalse(ok_resp["result"].get("isError"), f"Expected MCP success for limit=1: {ok_resp}")
+        self.assertEqual(self.storage.get_item(item_id)["status"], "ready")
+
+        # Re-queue and verify CLI valid limit=1 with --item-id succeeds
+        self.storage.mark_item_status(item_id, status="queued")
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            rc_ok = cli_main([
+                "--data-dir", str(self.config.data_dir),
+                "process", "--item-id", str(item_id), "--limit", "1", "--provider", "mock", "--no-auto-distill",
+            ])
+        self.assertEqual(rc_ok, 0)
+        self.assertEqual(self.storage.get_item(item_id)["status"], "ready")
+
+    def test_frontend_already_processing_handling_and_api_flag(self) -> None:
+        app_js_path = REPO_ROOT / "favbrain" / "web" / "app.js"
+        app_js = app_js_path.read_text(encoding="utf-8")
+        self.assertIn('"toast.alreadyProcessing"', app_js)
+        self.assertIn("条目正在处理中（未重复入队）", app_js)
+        self.assertIn("resp?.already_processing", app_js)
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.env.APP_JS_PATH, "utf8");
+const i18nMatch = src.match(/const I18N = \{[\s\S]*?\n\};/);
+assert(i18nMatch, "Could not locate I18N object in app.js");
+const btnMatch = src.match(/\$\("queue-url-btn"\)\.onclick = async \(\) => \{[\s\S]*?\n  \};/);
+assert(btnMatch, "Could not locate queue-url-btn handler in app.js");
+
+async function runScenario(apiPayload, lang) {
+  const elements = {
+    "add-url-input": { value: "https://example.com/in-flight" },
+    "add-pattern-select": { value: "extract_wisdom" },
+    "queue-url-btn": { disabled: false, onclick: null },
+  };
+  const toasts = [];
+  let reloaded = 0;
+  const ctx = {
+    currentLang: lang,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    document: { documentElement: { setAttribute: () => {} } },
+    $: (id) => elements[id],
+    api: async () => apiPayload,
+    showToast: (msg) => toasts.push(msg),
+    loadOverview: async () => { reloaded += 1; },
+    loadItems: async () => { reloaded += 1; },
+    Promise,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    i18nMatch[0].replace(/^const I18N\b/, "var I18N") + "\n" +
+    'function t(key, vars = {}) { const table = I18N[currentLang] || I18N.en; let txt = table[key] ?? I18N.en[key] ?? key; return String(txt).replace(/\\{(\\w+)\\}/g, (_, k) => String(vars[k] ?? "")); }\n' +
+    btnMatch[0],
+    ctx
+  );
+  await elements["queue-url-btn"].onclick();
+  return { elements, toasts, reloaded, I18N: ctx.I18N };
+}
+
+(async () => {
+  const s1 = await runScenario({ already_processing: true, queued: false, item: { status: "processing" } }, "zh");
+  assert.strictEqual(s1.toasts[0], s1.I18N.zh["toast.alreadyProcessing"]);
+  assert.notStrictEqual(s1.toasts[0], "已秒收入队（extract_wisdom）！");
+  assert.strictEqual(s1.elements["add-url-input"].value, "https://example.com/in-flight");
+  assert.strictEqual(s1.elements["queue-url-btn"].disabled, false);
+
+  const s2 = await runScenario({ already_processing: true, queued: false, item: { status: "processing" } }, "en");
+  assert.strictEqual(s2.toasts[0], s2.I18N.en["toast.alreadyProcessing"]);
+
+  const s3 = await runScenario({ already_processing: false, queued: true, item: { status: "queued" } }, "zh");
+  assert.strictEqual(s3.toasts[0], "已秒收入队（extract_wisdom）！");
+  assert.strictEqual(s3.elements["add-url-input"].value, "");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+            proc = subprocess.run(
+                [node_bin, "-e", js_harness],
+                env={**os.environ, "APP_JS_PATH": str(app_js_path)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"Node frontend test failed:\n{proc.stderr}\n{proc.stdout}")
 
 
 if __name__ == "__main__":
