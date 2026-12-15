@@ -271,6 +271,15 @@ args = ["mcp"]
 
 ---
 
+## 👋 作者与更多 AI 工作流
+
+持续用「人话拆解本地 AI 工作流与实用开源工具」。
+
+- **中文演示视频、后续更新与新手答疑**：小红书 / 抖音 / B 站 搜索 **`Isaac 睡不着`**
+- **问题反馈与需求**：遇到 Bug 或想看哪个平台适配，欢迎直接在 [GitHub Issues](https://github.com/woshiniudunisaac/FavBrain/issues) 提 Issue。
+
+---
+
 ## 开源协议
 
 MIT — 详见 [LICENSE](./LICENSE)。欢迎通过 [CONTRIBUTING.md](./CONTRIBUTING.md) 参与共建。

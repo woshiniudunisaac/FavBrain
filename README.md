@@ -275,6 +275,14 @@ favbrain distill 1 --export-dir ~/.cursor/skills
 
 ---
 
+## 👋 Author & More AI Workflows
+
+- Built by an author sharing plain-language breakdowns of local AI workflows and practical open-source tools.
+- **Chinese demos, updates & workflow breakdowns**: Search **`Isaac 睡不着`** on Xiaohongshu / Douyin / Bilibili.
+- **Bugs & platform requests**: Open a [GitHub Issue](https://github.com/woshiniudunisaac/FavBrain/issues) anytime.
+
+---
+
 ## License
 
 MIT — see [LICENSE](./LICENSE). Contributions welcome via [CONTRIBUTING.md](./CONTRIBUTING.md).
