@@ -50,9 +50,10 @@ class TestServerAndMCP(unittest.TestCase):
                 self.assertIn("FavBrain", html)
                 self.assertIn("Content-Security-Policy", resp.headers)
 
-            # 2. Static JS contains strict HTML escaping
+            # 2. Static JS contains strict HTML escaping and explicit UTF-8 JS MIME type
             with urllib.request.urlopen(f"{base}/static/app.js") as resp:
                 self.assertEqual(resp.status, 200)
+                self.assertTrue(resp.headers.get("Content-Type", "").startswith("application/javascript"))
                 js = resp.read().decode("utf-8")
                 self.assertIn("escapeHtml", js)
 
@@ -108,6 +109,7 @@ class TestServerAndMCP(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+            thread.join(timeout=5)
 
     def test_mcp_stdio_jsonrpc_roundtrip(self) -> None:
         slug = self.demo_info["demo_skill_slug"]
@@ -231,6 +233,7 @@ class TestServerAndMCP(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

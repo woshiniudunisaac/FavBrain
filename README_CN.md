@@ -72,6 +72,26 @@
   2. **本机免费 Ollama（无限量、0 元）**：想一口气清理上百条旧收藏时，设置 `FAVBRAIN_PROVIDER=ollama` 即可离线免费批跑；
   3. **低价 API Key（几毛钱跑百条）**：比如 DeepSeek / 硅基流动，配合**本机免费离线 Whisper** 转写长音频/视频，处理 100 条收藏通常不到 1 元。
 
+### 🪟 Windows 电脑 + 腾讯 WorkBuddy 专属防翻车指南
+- **一键发给 Windows 版 WorkBuddy 的防翻车口令**（明确告诉它你的系统和首选方案）：
+  ```text
+  帮我看懂这个仓库（https://github.com/woshiniudunisaac/FavBrain）。我用的是 Windows 电脑 + WorkBuddy：请先按【10 秒纯 Skill 轻量版】带我跑通 1 条收藏；如果后面要本地安装，统一用 python 和 .env 文件配置，不要让我装 Docker。
+  ```
+- **Windows 命令对照（强烈推荐写 `.env` 文件，省去记 PowerShell / CMD 差异）**：
+  ```powershell
+  python -m venv .venv
+  .venv\Scripts\activate
+  pip install -e .
+  ```
+  配置模型直接复制 `.env.example` 为 `.env` 填写最省心；如果需要在 PowerShell 临时指定本机 Ollama：
+  ```powershell
+  $env:FAVBRAIN_PROVIDER="ollama"
+  $env:FAVBRAIN_MODEL="qwen2.5:14b"
+  favbrain process
+  ```
+- **Windows 语音 / 视频离线转写**：Mac（Apple Silicon）用 `mlx-whisper`（`pip install "favbrain[apple-silicon]"`）；**Windows 请用 `faster-whisper`（`pip install "favbrain[transcribe]"`）或 `openai-whisper`**，再装个 `ffmpeg`（PowerShell 运行 `winget install Gyan.FFmpeg`）即可离线 0 元转写。
+- **Windows 接 `xiaohongshu-mcp` 避坑**：没装 Docker Desktop 的小白**不要硬装 Docker**——若确实需要自动同步，直接去 `xpzouying/xiaohongshu-mcp` 的 GitHub Releases 下载 Windows 预编译程序（`xiaohongshu-mcp-windows-amd64.exe` + `xiaohongshu-login-windows-amd64.exe`）；**更推荐新手先不装 MCP**，直接挑 3~5 条精华链接贴给 WorkBuddy 跑通闭环。
+
 > 💡 **别慌，卡住非常正常：** 大多数人点完收藏就再也没打开过，你已经是在动手搭自己的 AI 知识工作流了。如果在上手中遇到新的卡点，欢迎随时去 [GitHub Issues](https://github.com/woshiniudunisaac/FavBrain/issues) 告诉我们，我们会持续把避坑经验补进这份指南。
 
 ---

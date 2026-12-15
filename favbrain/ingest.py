@@ -299,7 +299,15 @@ def _extract_video_with_ytdlp(url: str) -> dict[str, Any]:
             out_tmpl,
             url,
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
         if proc.returncode != 0:
             return {
                 "available": True,
@@ -475,7 +483,7 @@ class _NetscapeBookmarksParser(HTMLParser):
 
 def import_bookmarks_html(storage: Storage, html_path: Path) -> dict[str, int]:
     """Import Chrome/Safari/Edge Netscape bookmark HTML export."""
-    content = Path(html_path).read_text(encoding="utf-8", errors="replace")
+    content = Path(html_path).read_text(encoding="utf-8-sig", errors="replace")
     parser = _NetscapeBookmarksParser()
     parser.feed(content)
     added = 0
@@ -594,7 +602,7 @@ def _extract_x_entry(raw: dict[str, Any]) -> dict[str, Any] | None:
 
 def import_x_json(storage: Storage, json_path: Path) -> dict[str, int]:
     """Import offline X/Twitter bookmark JSON export (supports note_tweet, quoted_tweet, X Article)."""
-    data = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    data = json.loads(Path(json_path).read_text(encoding="utf-8-sig"))
     if isinstance(data, dict):
         records = data.get("bookmarks") or data.get("tweets") or data.get("items") or data.get("data") or []
     elif isinstance(data, list):
@@ -636,6 +644,8 @@ def _fetch_gh_readme(full_name: str) -> str:
         [gh, "api", f"repos/{full_name}/readme"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=20,
         check=False,
     )
@@ -660,7 +670,7 @@ def import_github(
 ) -> dict[str, int]:
     """Import GitHub Starred repos via official `gh api user/starred --paginate` or offline JSON."""
     if from_json is not None:
-        raw_data = json.loads(Path(from_json).read_text(encoding="utf-8"))
+        raw_data = json.loads(Path(from_json).read_text(encoding="utf-8-sig"))
         repos = raw_data if isinstance(raw_data, list) else raw_data.get("items") or raw_data.get("repos") or []
     else:
         gh = shutil.which("gh")
@@ -673,6 +683,8 @@ def import_github(
             [gh, "api", "user/starred", "--paginate", "--slurp"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -742,7 +754,7 @@ def import_github(
 
 def import_douyin_json(storage: Storage, json_path: Path) -> dict[str, int]:
     """Import official `douyin-open-cli` JSON output cleanly (zero unofficial scraping)."""
-    data = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    data = json.loads(Path(json_path).read_text(encoding="utf-8-sig"))
     if isinstance(data, dict):
         items = (
             data.get("list")
@@ -795,7 +807,7 @@ def import_douyin_json(storage: Storage, json_path: Path) -> dict[str, int]:
 def import_markdown(storage: Storage, md_path: Path) -> dict[str, int]:
     """Import URLs or standalone Markdown note from a .md file."""
     path = Path(md_path)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
     md_links = re.findall(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", text)
     seen_urls: set[str] = set()
     added = 0

@@ -11,10 +11,11 @@ permissions:
 
 jobs:
   test-and-verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
@@ -31,27 +32,97 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python -W default -m unittest discover -s tests -v
 
-      - name: Install wheel and verify packaged CLI + web assets outside repo
+      - name: Install wheel
         run: |
           python -m pip install --upgrade pip
           python -m pip install .
-          cd /tmp
-          favbrain --version
-          rm -rf /tmp/ci-demo
-          favbrain --data-dir /tmp/ci-demo init --demo
-          favbrain --data-dir /tmp/ci-demo search SQLite
-          python -c "import importlib.resources as r; html = r.files('favbrain').joinpath('web/index.html').read_text(encoding='utf-8'); assert '<html' in html.lower(), 'web/index.html missing or empty'; print('OK: packaged web/index.html verified')"
+
+      - name: Verify packaged CLI, UTF-8 output, and web assets outside repo
+        shell: python
+        run: |
+          import importlib.resources as r
+          import shutil
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          cli = shutil.which("favbrain")
+          assert cli, "favbrain console script not found on PATH"
+
+          tmp_root = Path(tempfile.mkdtemp(prefix="favbrain_ci_"))
+          try:
+              demo_dir = tmp_root / "demo-data"
+              ver = subprocess.run(
+                  [cli, "--version"],
+                  cwd=tmp_root,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  check=True,
+              )
+              assert "favbrain " in ver.stdout, f"Unexpected --version output: {ver.stdout!r}"
+
+              subprocess.run(
+                  [cli, "--data-dir", str(demo_dir), "init", "--demo"],
+                  cwd=tmp_root,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  check=True,
+              )
+              search_en = subprocess.run(
+                  [cli, "--data-dir", str(demo_dir), "search", "SQLite"],
+                  cwd=tmp_root,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  check=True,
+              )
+              assert "SQLite" in search_en.stdout, f"Unexpected search output: {search_en.stdout!r}"
+
+              subprocess.run(
+                  [cli, "--data-dir", str(demo_dir), "search", "中文测试"],
+                  cwd=tmp_root,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  check=True,
+              )
+
+              html = r.files("favbrain").joinpath("web/index.html").read_text(encoding="utf-8")
+              assert "<html" in html.lower(), "web/index.html missing or empty"
+              print("OK: packaged CLI, UTF-8 output, and web/index.html verified")
+          finally:
+              shutil.rmtree(tmp_root, ignore_errors=True)
 
       - name: Static legacy-name and privacy regression scan
+        shell: python
         run: |
-          LEGACY_PAT="stash""2""skill"
-          HOME_PATH_PAT="/""Users""/"
-          if git grep -i "$LEGACY_PAT"; then
-            echo "::error::Legacy project name residue detected."
-            exit 1
-          fi
-          if git grep -F "$HOME_PATH_PAT"; then
-            echo "::error::Personal macOS absolute path detected."
-            exit 1
-          fi
-          echo "OK: static regression scan passed (0 hits)"
+          import subprocess
+          import sys
+
+          checks = [
+              ("Legacy project name residue", ["-i", "stash" + "2" + "skill"]),
+              ("Personal macOS absolute path", ["-F", "/" + "Users" + "/"]),
+              ("Secret placeholder residue", ["-F", "your-secret" + "-token"]),
+          ]
+          for label, args in checks:
+              proc = subprocess.run(
+                  ["git", "grep", *args],
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  check=False,
+              )
+              if proc.returncode == 0:
+                  print(f"::error::{label} detected:\n{proc.stdout}", file=sys.stderr)
+                  raise SystemExit(1)
+              if proc.returncode != 1:
+                  print(f"::error::git grep failed ({proc.returncode}): {proc.stderr}", file=sys.stderr)
+                  raise SystemExit(proc.returncode)
+          print("OK: static regression scan passed (0 hits)")

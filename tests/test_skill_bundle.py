@@ -16,6 +16,7 @@ README_CN_MD = REPO_ROOT / "README_CN.md"
 README_EN_MD = REPO_ROOT / "README.md"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 PYPROJECT_TOML = REPO_ROOT / "pyproject.toml"
+CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 LEGACY_BRAND = "stash" + "2" + "skill"
 
 
@@ -122,6 +123,23 @@ class TestSkillBundle(unittest.TestCase):
         sample_key_prefix = "sk-" + "your-"
         self.assertNotIn(sample_key_prefix, cn_text)
         self.assertNotIn(sample_key_prefix, en_text)
+
+    def test_windows_workbuddy_docs_and_ci_matrix(self) -> None:
+        for doc in (README_CN_MD, README_EN_MD, SKILL_MD):
+            text = doc.read_text(encoding="utf-8")
+            for marker in (
+                "faster-whisper",
+                ".venv\\Scripts\\activate",
+                "$env:FAVBRAIN_PROVIDER",
+                "xiaohongshu-mcp-windows-amd64.exe",
+            ):
+                self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
+
+        self.assertTrue(CI_YML.is_file(), f"Missing {CI_YML}")
+        ci_text = CI_YML.read_text(encoding="utf-8")
+        self.assertIn("windows-latest", ci_text)
+        self.assertIn("ubuntu-latest", ci_text)
+        self.assertNotIn("cd /tmp", ci_text)
 
     def test_quick_prompt_is_usable(self) -> None:
         content = QUICK_PROMPT_MD.read_text(encoding="utf-8")

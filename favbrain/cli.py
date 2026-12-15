@@ -14,7 +14,7 @@ from typing import Sequence
 
 from favbrain import __version__
 from favbrain.ai_engine import distill_skill, process_item, process_pending, summarize_batch_results
-from favbrain.config import AppConfig
+from favbrain.config import AppConfig, configure_utf8_stdio
 from favbrain.demo import seed_demo_data
 from favbrain.ingest import (
     import_bookmarks_html,
@@ -111,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     config = AppConfig.from_env(args.data_dir)

@@ -23,6 +23,13 @@ from favbrain.storage import Storage
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB JSON payload cap
 LOCAL_ORIGINS = {"127.0.0.1", "localhost", "::1"}
+STATIC_CONTENT_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
 
 
 def _is_allowed_origin(origin: str, server_host: str) -> bool:
@@ -79,10 +86,12 @@ def create_server(
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
             body = target.read_bytes()
-            ctype, _ = mimetypes.guess_type(str(target))
-            ctype = ctype or "application/octet-stream"
-            if ctype.startswith(("text/", "application/javascript")):
-                ctype = f"{ctype}; charset=utf-8"
+            ctype = STATIC_CONTENT_TYPES.get(target.suffix.lower())
+            if not ctype:
+                guessed, _ = mimetypes.guess_type(str(target))
+                ctype = guessed or "application/octet-stream"
+                if ctype.startswith(("text/", "application/javascript")):
+                    ctype = f"{ctype}; charset=utf-8"
             self.send_response(HTTPStatus.OK)
             self._send_security_headers(is_html=target.suffix == ".html")
             self.send_header("Content-Type", ctype)

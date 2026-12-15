@@ -7,6 +7,7 @@ IO: Invokes configured LLMProvider (or deterministic offline mock) and persists 
 from __future__ import annotations
 
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -140,7 +141,7 @@ def _mock_structured_md(item: dict[str, Any], route: str, source_text: str) -> t
             f"- **Overview**: {lead}\n\n"
             f"## Quickstart\n\n"
             f"```bash\n"
-            f"git clone {item.get('url', '')}\n"
+            f"git clone {_safe_source_ref(str(item.get('url') or ''))}\n"
             f"# Inspect README and run the local entrypoint\n"
             f"```\n\n"
             f"## Engineering Highlights\n\n"
@@ -233,16 +234,45 @@ def _mock_deconstruct_md(item: dict[str, Any], route: str, source_text: str) -> 
     return "done", md
 
 
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_UNC_PATH_RE = re.compile(r"^(?:\\\\|//)[^\\/]+[\\/][^\\/]+")
+
+
+def _extract_leaf_name(raw_path: str) -> str:
+    """Extract a safe filename leaf across POSIX, Windows drive, and UNC paths."""
+    no_frag = raw_path.split("#", 1)[0].split("?", 1)[0]
+    is_unc = bool(_UNC_PATH_RE.match(no_frag))
+    cleaned = re.sub(r"^(?:file|local|local-note)://", "", no_frag, flags=re.IGNORECASE)
+    cleaned = urllib.parse.unquote(cleaned)
+    parts = [
+        seg
+        for seg in re.split(r"[\\/]+", cleaned)
+        if seg and not re.fullmatch(r"[A-Za-z]:", seg)
+    ]
+    if is_unc and len(parts) <= 2:
+        return "note"
+    return parts[-1] if parts else "note"
+
+
 def _safe_source_ref(url: str) -> str:
     """Return a privacy-safe source reference for LLM prompts and SKILL.md (never expose local absolute paths)."""
     raw = (url or "").strip()
     if not raw:
         return "local-note"
-    if raw.startswith(("http://", "https://", "local-note://")):
+    if raw.startswith(("http://", "https://")):
         return raw
-    if raw.startswith(("file://", "local://", "/")) or re.match(r"^[A-Za-z]:[\\/]", raw):
-        leaf = Path(raw.split("#", 1)[0]).name or "note"
-        return f"local-note://{leaf}"
+    if raw.startswith("local-note://"):
+        body = raw[len("local-note://"):].split("#", 1)[0]
+        if "/" not in body and "\\" not in body and not _WIN_DRIVE_RE.match(body):
+            return raw
+        return f"local-note://{_extract_leaf_name(raw)}"
+    if (
+        raw.startswith(("file://", "local://", "/"))
+        or _WIN_DRIVE_RE.match(raw)
+        or _UNC_PATH_RE.match(raw)
+        or "\\" in raw
+    ):
+        return f"local-note://{_extract_leaf_name(raw)}"
     return raw
 
 

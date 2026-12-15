@@ -7,6 +7,7 @@ IO: Reads environment variables and optional .env files; creates local data dire
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def load_dotenv(env_path: Path | None = None) -> None:
         if not path or not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
         except OSError:
             continue
         for raw_line in text.splitlines():
@@ -46,6 +47,22 @@ def load_dotenv(env_path: Path | None = None) -> None:
                 value = value[1:-1]
             if key and key not in os.environ:
                 os.environ[key] = value
+
+
+def configure_utf8_stdio() -> None:
+    """Best-effort UTF-8 stdio reconfiguration for Windows GBK/cp936 consoles and MCP pipes."""
+    for stream_name, kwargs in (
+        ("stdout", {"encoding": "utf-8", "errors": "replace"}),
+        ("stderr", {"encoding": "utf-8", "errors": "replace"}),
+        ("stdin", {"encoding": "utf-8", "errors": "replace"}),
+    ):
+        stream = getattr(sys, stream_name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(**kwargs)
+            except (AttributeError, ValueError, OSError):
+                pass
 
 
 @dataclass(frozen=True)

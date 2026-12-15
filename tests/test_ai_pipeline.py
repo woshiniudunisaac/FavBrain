@@ -154,6 +154,24 @@ class TestAIPipeline(unittest.TestCase):
         self.assertEqual(rc2, 1)
         self.assertIn("succeeded=1, partial=1, failed=0", out2.getvalue())
 
+    def test_local_cli_provider_passes_utf8_encoding_to_subprocess(self) -> None:
+        import subprocess
+        from favbrain.providers import LocalCLIProvider
+
+        captured: dict[str, object] = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(cmd, 0, stdout="处理完成", stderr="")
+
+        with mock.patch("favbrain.providers.subprocess.run", side_effect=fake_run):
+            out = LocalCLIProvider("ollama run qwen2.5:14b").generate("系统", "中文提示词")
+
+        self.assertEqual(out, "处理完成")
+        self.assertEqual(captured.get("encoding"), "utf-8")
+        self.assertEqual(captured.get("errors"), "replace")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -207,9 +208,11 @@ class TestImporters(unittest.TestCase):
 
     def test_ytdlp_uses_no_simulate_and_ingest_wires_transcription(self) -> None:
         captured_cmd: list[str] = []
+        captured_kwargs: dict[str, object] = {}
 
         def fake_run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
             captured_cmd.extend(cmd)
+            captured_kwargs.update(kwargs)
             out_idx = cmd.index("-o") + 1
             out_tmpl = cmd[out_idx]
             vtt_path = Path(out_tmpl.replace("%(ext)s", "en.vtt"))
@@ -222,6 +225,8 @@ class TestImporters(unittest.TestCase):
                 yt_res = _extract_video_with_ytdlp("https://youtu.be/demo123")
 
         self.assertIn("--no-simulate", captured_cmd)
+        self.assertEqual(captured_kwargs.get("encoding"), "utf-8")
+        self.assertEqual(captured_kwargs.get("errors"), "replace")
         self.assertIn("Real subtitle line.", yt_res["subtitle_text"])
 
         # Verify ingest_url invokes transcribe_media_to_archive for audio_url when no subtitles exist
@@ -402,6 +407,83 @@ class TestImporters(unittest.TestCase):
         for prompt in captured_prompts:
             self.assertNotIn("private_local_folder_xyz", prompt)
             self.assertNotIn(str(self.tmp_path), prompt)
+
+    def test_windows_and_unc_paths_sanitized_in_source_ref_and_skill(self) -> None:
+        from favbrain.ai_engine import _safe_source_ref, distill_skill, process_item
+
+        posix_sample = "/" + "Users" + "/alice/notes/demo.md"
+        file_uri_sample = "file:///C:" + "/" + "Users" + "/alice/notes/demo.md"
+        cases = [
+            (r"C:\Users\alice\notes\demo.md", "local-note://demo.md"),
+            (r"D:\Private\中文笔记.md#sec", "local-note://中文笔记.md"),
+            (r"\\corp-server\share\private\demo.md", "local-note://demo.md"),
+            (file_uri_sample, "local-note://demo.md"),
+            (posix_sample, "local-note://demo.md"),
+            (r"local-note://C:\Users\alice\demo.md", "local-note://demo.md"),
+            ("local-note://workflow.md#abc123def456", "local-note://workflow.md#abc123def456"),
+            ("https://example.org/post", "https://example.org/post"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(_safe_source_ref(raw), expected)
+
+        win_path = r"C:\Users\alice\notes\demo.md"
+        item, _ = self.storage.upsert_item(
+            url=win_path,
+            canonical_url="local-note://demo.md#win123",
+            platform="web",
+            title="Windows Local Workflow",
+            raw_text="Step 1: Verify inputs.\nStep 2: Run unit tests.\n",
+        )
+        skill = distill_skill(self.storage, item["id"], provider_name="mock")
+        self.assertIn("local-note://demo.md", skill["markdown"])
+        for forbidden in ("C:\\", "alice", "\\notes\\"):
+            self.assertNotIn(forbidden, skill["markdown"])
+
+        captured_prompts: list[str] = []
+
+        class RecordingProvider:
+            name = "recording"
+
+            def generate(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2) -> str:
+                captured_prompts.append(system_prompt + "\n" + user_prompt)
+                return "---\nname: win-local-workflow\ndescription: Safe skill\n---\n# Win Local Workflow\n"
+
+        process_item(self.storage, item["id"], provider=RecordingProvider(), auto_distill=True)
+        self.assertGreaterEqual(len(captured_prompts), 3)
+        for prompt in captured_prompts:
+            self.assertIn("local-note://demo.md", prompt)
+            for forbidden in ("C:\\", "alice", "\\notes\\"):
+                self.assertNotIn(forbidden, prompt)
+
+    def test_utf8_bom_dotenv_chinese_import_and_stdio_reconfigure(self) -> None:
+        from favbrain.config import configure_utf8_stdio, load_dotenv
+
+        env_file = self.tmp_path / ".env"
+        env_file.write_text("FAVBRAIN_MODEL=qwen2.5:14b\n", encoding="utf-8-sig")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            load_dotenv(env_file)
+            self.assertEqual(os.environ.get("FAVBRAIN_MODEL"), "qwen2.5:14b")
+
+        md_file = self.tmp_path / "bom_cn.md"
+        md_file.write_text("# 中文收藏测试\nWindows 兼容性验证内容。\n", encoding="utf-8-sig")
+        res = import_markdown(self.storage, md_file)
+        self.assertEqual(res["added"], 1)
+        hits = self.storage.list_items(query="中文收藏测试")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["title"], "中文收藏测试")
+
+        class NoReconfigureStream:
+            pass
+
+        class FailingReconfigureStream:
+            def reconfigure(self, **kwargs) -> None:
+                raise OSError("pipe unavailable")
+
+        with mock.patch("favbrain.config.sys.stdout", NoReconfigureStream()):
+            with mock.patch("favbrain.config.sys.stderr", FailingReconfigureStream()):
+                with mock.patch("favbrain.config.sys.stdin", NoReconfigureStream()):
+                    configure_utf8_stdio()
 
 
 if __name__ == "__main__":

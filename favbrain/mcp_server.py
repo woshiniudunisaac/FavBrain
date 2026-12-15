@@ -12,6 +12,7 @@ import sys
 from typing import Any, BinaryIO
 
 from favbrain import __version__
+from favbrain.config import configure_utf8_stdio
 from favbrain.storage import Storage
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -197,6 +198,8 @@ class MCPServer:
 
     def serve_stdio(self, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> None:
         """Serve JSON-RPC 2.0 over stdio (supports newline-delimited JSON and Content-Length framing)."""
+        if stdin is None or stdout is None:
+            configure_utf8_stdio()
         in_stream = stdin or sys.stdin.buffer
         out_stream = stdout or sys.stdout.buffer
 
@@ -223,7 +226,7 @@ class MCPServer:
 
             try:
                 req = json.loads(raw_msg.decode("utf-8"))
-            except json.JSONDecodeError as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 err_resp = {
                     "jsonrpc": "2.0",
                     "id": None,

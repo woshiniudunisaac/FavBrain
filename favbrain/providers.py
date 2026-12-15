@@ -130,7 +130,13 @@ class LocalCLIProvider:
     name: str = "cli"
 
     def generate(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.2) -> str:
-        args = shlex.split(self.cli_cmd)
+        is_windows = os.name == "nt"
+        args = shlex.split(self.cli_cmd, posix=not is_windows)
+        if is_windows:
+            args = [
+                a[1:-1] if len(a) >= 2 and a[0] == a[-1] and a[0] in ("'", '"') else a
+                for a in args
+            ]
         if not args:
             raise ValueError("FAVBRAIN_CLI_CMD cannot be empty")
         combined_prompt = f"{system_prompt}\n\n---\n\n{user_prompt}"
@@ -139,6 +145,8 @@ class LocalCLIProvider:
             input=combined_prompt,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=180,
             check=False,
         )

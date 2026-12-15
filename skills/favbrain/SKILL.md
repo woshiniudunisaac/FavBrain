@@ -59,7 +59,7 @@ If you detect that the user has already installed community tools or official CL
 ### Step 2 — 语音/视频转文字（零云端费）
 When the input is a video or podcast URL/file without a transcript:
 1. **Subtitle-First (0 Traffic)**: Extract existing public subtitles/captions first (e.g., via `yt-dlp --write-auto-sub --skip-download`).
-2. **Local Offline Whisper Fallback**: If no subtitles exist, invoke local offline **`mlx-whisper`** (Apple Silicon) or **`faster-whisper`** (CPU/GPU) — zero cloud transcription API cost.
+2. **Local Offline Whisper Fallback**: If no subtitles exist, invoke local offline **`mlx-whisper`** (macOS Apple Silicon) or **`faster-whisper`** / **`openai-whisper`** (Windows/Linux CPU/GPU) — zero cloud transcription API cost.
 3. **Anti-OOM & Zero Residue**: For long audio (≥20 min), split into **5-minute chunks** to prevent memory spikes, and immediately delete temporary audio/video files after transcription (`0 MB` residue).
 
 ### Step 3 — 原文结构化 + 事实与软广核查
@@ -143,3 +143,13 @@ When the user asks to find a saved item (e.g., "搜一下我收藏的...", "find
   FAVBRAIN_PROVIDER=ollama FAVBRAIN_MODEL=qwen2.5:14b favbrain process
   ```
 - **低价云端备选**：配置 `FAVBRAIN_BASE_URL=https://api.deepseek.com/v1`、`FAVBRAIN_API_KEY=...`、`FAVBRAIN_MODEL=deepseek-chat` 即可低成本批量处理。
+
+---
+
+## Windows & WorkBuddy 适配要点（Windows Quick Rules）
+
+When assisting a **Windows + WorkBuddy** user:
+- Start with the zero-install Lite Skill loop (`~/FavBrain-Vault/`) first; **never** ask beginners to install Docker Desktop.
+- If installing the full workbench locally on Windows, guide them with `python -m venv .venv`, `.venv\Scripts\activate`, `pip install -e .`, and prefer saving settings in `.env` (or PowerShell `$env:FAVBRAIN_PROVIDER="ollama"`).
+- For offline audio/video transcription on Windows, use **`faster-whisper`** (`pip install "favbrain[transcribe]"`) or **`openai-whisper`** + `ffmpeg` (never `mlx-whisper`).
+- For optional `xiaohongshu-mcp` on Windows without Docker, point to the Windows release executables (`xiaohongshu-mcp-windows-amd64.exe` + `xiaohongshu-login-windows-amd64.exe`), or recommend pasting 3–5 links directly first.

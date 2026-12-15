@@ -131,6 +131,8 @@ def _probe_duration_sec(media_path: Path) -> float | None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
     )
@@ -146,7 +148,10 @@ def _split_to_wav_chunks(media_path: Path, chunks_dir: Path, chunk_sec: int = AU
     """Convert media to 16kHz mono WAV and segment into fixed chunks using safe ffmpeg flags."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise RuntimeError("ffmpeg is required for local audio chunking; install ffmpeg and retry.")
+        raise RuntimeError(
+            "ffmpeg is required for local audio chunking; install ffmpeg "
+            "(Windows: 'winget install Gyan.FFmpeg', macOS: 'brew install ffmpeg') and retry."
+        )
     pattern = str(chunks_dir / "chunk_%04d.wav")
     cmd = [
         ffmpeg,
@@ -170,7 +175,15 @@ def _split_to_wav_chunks(media_path: Path, chunks_dir: Path, chunk_sec: int = AU
         "pcm_s16le",
         pattern,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+        check=False,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg conversion failed: {proc.stderr.strip()[:300]}")
     return sorted(chunks_dir.glob("chunk_*.wav"))
@@ -203,19 +216,22 @@ def _transcribe_wav_chunk(chunk_path: Path, backend: str, offset_sec: int) -> li
         ]
 
     if backend == "whisper_cli":
+        whisper_bin = shutil.which("whisper") or "whisper"
         out_dir = chunk_path.parent / f"out_{chunk_path.stem}"
         out_dir.mkdir(exist_ok=True)
         proc = subprocess.run(
-            ["whisper", str(chunk_path), "--output_format", "txt", "--output_dir", str(out_dir)],
+            [whisper_bin, str(chunk_path), "--output_format", "txt", "--output_dir", str(out_dir)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=600,
             check=False,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"whisper CLI failed: {proc.stderr.strip()[:200]}")
         txt_file = out_dir / f"{chunk_path.stem}.txt"
-        text = txt_file.read_text(encoding="utf-8").strip() if txt_file.is_file() else ""
+        text = txt_file.read_text(encoding="utf-8-sig", errors="replace").strip() if txt_file.is_file() else ""
         return [f"- `[{format_timestamp(offset_sec)}]` {text}"] if text else []
 
     raise RuntimeError(f"Unsupported ASR backend: {backend}")
@@ -256,8 +272,8 @@ def transcribe_media_to_archive(
             "transcript_path": "",
             "chars": 0,
             "message": (
-                "No local ASR backend detected. Install optional extras "
-                "(e.g. `pip install favbrain[apple-silicon]` or `favbrain[transcribe]`)."
+                "No local ASR backend detected. Windows/Linux: run `pip install favbrain[transcribe]` "
+                "(faster-whisper) or install `openai-whisper`; macOS Apple Silicon: run `pip install favbrain[apple-silicon]`."
             ),
         }
 

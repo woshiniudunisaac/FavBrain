@@ -60,6 +60,21 @@ Pick the entry point that matches how you work — both share the same **5-Step 
    - **Credential prompt:** Client scanners previously flagged placeholder strings in the `.env.example` template. `.env.example` holds zero real secrets, and **`v0.1.3` removes every token-like placeholder** to stop false alarms (just keep your own populated `.env` private).
    - **5–10 items & zero-stress batching:** Packing too many items into one chat degrades reasoning and hits free limits. Pick what fits: **free chat** (3–5, up to 5–10 items at $0), **local Ollama** (`FAVBRAIN_PROVIDER=ollama`, unlimited $0), or **low-cost BYOK API** (e.g., DeepSeek/SiliconFlow with free offline Whisper transcription — usually pennies per 100 items).
 
+### 🪟 Windows + WorkBuddy Quick Notes
+- **Starter prompt for Windows + WorkBuddy** (prevents unnecessary Docker suggestions):
+  ```text
+  Help me understand this repo (https://github.com/woshiniudunisaac/FavBrain). I am on Windows using WorkBuddy: start by walking me through 1 bookmark with the 10-Second Lite Pure-Skill Edition, and if we install locally later, use python and a .env file — do NOT ask me to install Docker.
+  ```
+- **Windows commands (prefer `.env` so you never worry about PowerShell vs CMD syntax):**
+  ```powershell
+  python -m venv .venv
+  .venv\Scripts\activate
+  pip install -e .
+  ```
+  Or set Ollama temporarily in PowerShell: `$env:FAVBRAIN_PROVIDER="ollama"; $env:FAVBRAIN_MODEL="qwen2.5:14b"; favbrain process`
+- **Windows local transcription:** Apple Silicon macOS uses `mlx-whisper`; **Windows uses `faster-whisper` (`pip install "favbrain[transcribe]"`) or `openai-whisper`**, plus `ffmpeg` (`winget install Gyan.FFmpeg`).
+- **Windows `xiaohongshu-mcp`:** Without Docker Desktop, download the prebuilt Windows binaries from `xpzouying/xiaohongshu-mcp` Releases (`xiaohongshu-mcp-windows-amd64.exe` + `xiaohongshu-login-windows-amd64.exe`) — or skip MCP initially and paste 3–5 top links directly into WorkBuddy.
+
 > Getting stuck is completely normal — most people never revisit their saved links at all, and you're already building an AI knowledge workflow. Hit a new snag? Open an [Issue](https://github.com/woshiniudunisaac/FavBrain/issues) so we can keep improving this guide.
 
 ---

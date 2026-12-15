@@ -14,7 +14,6 @@ import re
 import sqlite3
 import tempfile
 import time
-import urllib.parse
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -162,7 +161,7 @@ class Storage:
     @contextlib.contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         if self.read_only:
-            db_uri = f"file:{urllib.parse.quote(str(self.config.db_path))}?mode=ro"
+            db_uri = f"{self.config.db_path.resolve().as_uri()}?mode=ro"
             conn = sqlite3.connect(db_uri, uri=True, timeout=10.0)
             conn.row_factory = sqlite3.Row
             try:
@@ -811,7 +810,7 @@ class Storage:
 
                     fd, tmp_name = tempfile.mkstemp(prefix=".skill_", suffix=".tmp", dir=str(skill_dir))
                     try:
-                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                             fh.write(final_md)
                         os.replace(tmp_name, skill_file)
                     except Exception:
