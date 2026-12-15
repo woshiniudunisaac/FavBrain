@@ -99,6 +99,10 @@ Try searching from the CLI too:
 favbrain search "SQLite"
 ```
 
+### How to Update
+- **Full Workbench**: `git pull && pip install -e .` (existing `~/.favbrain/` data is preserved).
+- **Lite Pure-Skill**: Run `npx skills update` or re-copy [`skills/favbrain/SKILL.md`](./skills/favbrain/SKILL.md).
+
 ---
 
 ## Bring Your Own Model (BYOK)

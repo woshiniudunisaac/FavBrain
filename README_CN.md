@@ -99,6 +99,10 @@ favbrain serve
 favbrain search "SQLite"
 ```
 
+### 如何更新到最新版
+- **完整本地工作台版**：在仓库目录执行 `git pull && pip install -e .`（原有 `~/.favbrain/` 数据完整保留）。
+- **轻量纯 Skill 版**：执行 `npx skills update`，或重新复制最新的 [`skills/favbrain/SKILL.md`](./skills/favbrain/SKILL.md)。
+
 ---
 
 ## 模型适配（BYOK — 自带模型）

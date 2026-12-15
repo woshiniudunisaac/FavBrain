@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run full unit test suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -W default -m unittest discover -s tests -v
+
+      - name: Install wheel and verify packaged CLI + web assets outside repo
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          cd /tmp
+          favbrain --version
+          rm -rf /tmp/ci-demo
+          favbrain --data-dir /tmp/ci-demo init --demo
+          favbrain --data-dir /tmp/ci-demo search SQLite
+          python -c "import importlib.resources as r; html = r.files('favbrain').joinpath('web/index.html').read_text(encoding='utf-8'); assert '<html' in html.lower(), 'web/index.html missing or empty'; print('OK: packaged web/index.html verified')"
+
+      - name: Static legacy-name and privacy regression scan
+        run: |
+          LEGACY_PAT="stash""2""skill"
+          HOME_PATH_PAT="/""Users""/"
+          if git grep -i "$LEGACY_PAT"; then
+            echo "::error::Legacy project name residue detected."
+            exit 1
+          fi
+          if git grep -F "$HOME_PATH_PAT"; then
+            echo "::error::Personal macOS absolute path detected."
+            exit 1
+          fi
+          echo "OK: static regression scan passed (0 hits)"
