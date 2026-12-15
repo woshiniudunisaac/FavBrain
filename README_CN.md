@@ -10,6 +10,31 @@
 
 ---
 
+## 双入口选择（快速上手）
+
+按你的使用习惯任选其一——两个版本共享同一套「归档 → 核查真伪 → 自适应拆解 → 蒸馏 Skill」核心闭环，且随时无缝升级：
+
+| 对比维度 | ⚡ 轻量纯 Skill 版（10 秒零安装） | 🖥️ 完整本地工作台版 |
+|---|---|---|
+| **安装门槛** | **零安装、仅 1 个文件**（`skills/favbrain/SKILL.md`） | Python 3.11+（`pip install -e .`），零核心依赖 |
+| **适用人群** | 想 10 秒体验的 AI Agent 用户 / 网页聊天小白（< 100 条收藏） | 深度收藏重度用户（百条至上万条）、播客视频党 |
+| **存储方式** | 纯文本 Markdown 知识库（`~/FavBrain-Vault/`） | SQLite WAL + FTS5 全文检索（`~/.favbrain/favbrain.sqlite3`） |
+| **核心能力** | 智能归档、事实与软广核查、自适应拆解、一键蒸馏 `SKILL.md` | 包含轻量版全部能力 + **本地 Web UI**、**离线 Whisper 转写**、**多平台批量导入**、**只读 MCP** |
+| **闲置开销** | **0 Token、无常驻进程、无数据库** | **0 Token**，仅本地 `127.0.0.1:8765` |
+
+### ⚡ 入口 A：10 秒轻量纯 Skill 版（不装 Python、不起服务）
+
+- **AI Agent 一行安装**（支持 Claude Code / Cursor / Codex / Antigravity / OpenClaw）：
+  ```bash
+  npx skills add woshiniudunisaac/FavBrain
+  ```
+- **或单文件手动放入**：直接复制 [`skills/favbrain/SKILL.md`](./skills/favbrain/SKILL.md) 到你的 Agent 技能目录即可使用。
+- **完全不会命令行？小白直接复制提示词**：打开 [`skills/favbrain/references/quick-prompt-cn.md`](./skills/favbrain/references/quick-prompt-cn.md)，复制约 250 字提示词粘贴进 **豆包 / Kimi / ChatGPT / Claude 网页版** 立即可用。
+
+*收藏超过 ~100 条、需要本地网页界面 / SQLite FTS5 / 离线 Whisper / MCP？请看下方 [入口 B：5 分钟完整本地工作台](#5-分钟快速上手)。*
+
+---
+
 ## 为什么做 FavBrain（收藏大脑）？
 
 绝大多数收藏夹都是「只进不出」的吃灰墓地。**FavBrain（收藏大脑）**是一个 **100% 本地运行、零核心依赖的 Python 知识工作台**：

@@ -10,6 +10,31 @@
 
 ---
 
+## Choose Your Edition (Quickstart)
+
+Pick the entry point that matches how you work — both share the same 4-in-1 pipeline and seamlessly upgrade into each other:
+
+| Dimension | ⚡ Lite Pure-Skill Edition (10s Zero-Install) | 🖥️ Full Local Workbench Edition |
+|---|---|---|
+| **Setup** | **0 install, 1 file** (`skills/favbrain/SKILL.md`) | Python 3.11+ (`pip install -e .`), 0 core deps |
+| **Best For** | Try in 10 seconds in any AI Agent or web chat (< 100 bookmarks) | Heavy bookmark vaults (100–10,000+), local search & media |
+| **Storage** | Plain Markdown vault (`~/FavBrain-Vault/`) | SQLite WAL + FTS5 (`~/.favbrain/favbrain.sqlite3`) |
+| **Core Features** | Smart categorize, fact/ad audit, adaptive breakdown, `SKILL.md` distillation | Everything in Lite + **Web UI**, **offline chunked Whisper**, **bulk importers**, **Read-Only MCP** |
+| **Idle Cost** | **0 Token, 0 background process** | **0 Token**, local-only on `127.0.0.1:8765` |
+
+### ⚡ Option A: 10-Second Lite Pure-Skill Edition (No Python / No Server)
+
+- **Install via `skills.sh` (Claude Code / Cursor / Codex / Antigravity / OpenClaw)**:
+  ```bash
+  npx skills add woshiniudunisaac/FavBrain
+  ```
+- **Or drop 1 file manually**: Copy [`skills/favbrain/SKILL.md`](./skills/favbrain/SKILL.md) into your agent's skills directory.
+- **No CLI? Web-chat copy-paste**: Copy the ready-to-use Chinese prompt card in [`skills/favbrain/references/quick-prompt-cn.md`](./skills/favbrain/references/quick-prompt-cn.md) into ChatGPT, Claude, Kimi, or Doubao.
+
+*Need Web UI, SQLite FTS5, offline Whisper, or MCP? Jump to [Option B: 5-Minute Full Local Workbench](#5-minute-quickstart).*
+
+---
+
 ## Why FavBrain?
 
 Most bookmark managers are write-only graveyards. **FavBrain** is a **100% local, zero-dependency Python workbench** that:
