@@ -19,10 +19,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from favbrain.config import AppConfig, DEFAULT_FOLDERS, MAX_TRANSCRIPT_BYTES
+from favbrain.config import (
+    AppConfig,
+    DEFAULT_FOLDERS,
+    MAX_TRANSCRIPT_BYTES,
+    validate_limit,
+    validate_offset,
+)
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 README_SECTION_MARKER = "\n\n## README\n\n"
+DEFAULT_PROCESSING_LEASE_SEC = 600.0
 LEGACY_STATUS_MAP: dict[str, str] = {
     "pending": "queued",
     "processed": "ready",
@@ -41,6 +48,38 @@ def normalize_item_status(status: str | None) -> str:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def utc_now_precise() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _is_processing_stale(
+    processing_started_at: str,
+    updated_at: str,
+    *,
+    now_dt: datetime,
+    stale_after_sec: float,
+) -> bool:
+    started_dt = _parse_iso_utc(processing_started_at) or _parse_iso_utc(updated_at)
+    if started_dt is None:
+        return True
+    return (now_dt - started_dt).total_seconds() >= float(stale_after_sec)
 
 
 def slugify(text: str, fallback: str = "skill") -> str:
@@ -63,105 +102,115 @@ def _fts_query(raw_query: str) -> str:
     return " ".join(f'"{t}"*' for t in tokens[:12])
 
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS folders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL,
-    icon TEXT NOT NULL DEFAULT '📁',
-    is_default INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
+SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS folders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL DEFAULT '📁',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        url TEXT NOT NULL,
+        canonical_url TEXT NOT NULL UNIQUE,
+        platform TEXT NOT NULL DEFAULT 'web',
+        title TEXT NOT NULL,
+        author TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        raw_text TEXT NOT NULL DEFAULT '',
+        transcript_path TEXT NOT NULL DEFAULT '',
+        cover_url TEXT NOT NULL DEFAULT '',
+        audio_url TEXT NOT NULL DEFAULT '',
+        duration_sec INTEGER NOT NULL DEFAULT 0,
+        folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+        folder_locked INTEGER NOT NULL DEFAULT 0,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'queued',
+        pattern TEXT NOT NULL DEFAULT 'default',
+        last_error TEXT NOT NULL DEFAULT '',
+        processing_started_at TEXT NOT NULL DEFAULT '',
+        content_route TEXT NOT NULL DEFAULT 'standard',
+        structured_md TEXT NOT NULL DEFAULT '',
+        fact_check_md TEXT NOT NULL DEFAULT '',
+        deconstruct_md TEXT NOT NULL DEFAULT '',
+        deconstruct_status TEXT NOT NULL DEFAULT 'pending',
+        source_meta_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_items_platform ON items(platform)",
+    "CREATE INDEX IF NOT EXISTS idx_items_folder ON items(folder_id)",
+    "CREATE INDEX IF NOT EXISTS idx_items_status ON items(status)",
+    "CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC)",
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+        title,
+        author,
+        summary,
+        raw_text,
+        structured_md,
+        fact_check_md,
+        deconstruct_md,
+        content='items',
+        content_rowid='id',
+        tokenize='unicode61'
+    )
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
+        INSERT INTO items_fts(rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
+        VALUES (new.id, new.title, new.author, new.summary, new.raw_text, new.structured_md, new.fact_check_md, new.deconstruct_md);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
+        INSERT INTO items_fts(items_fts, rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
+        VALUES ('delete', old.id, old.title, old.author, old.summary, old.raw_text, old.structured_md, old.fact_check_md, old.deconstruct_md);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
+        INSERT INTO items_fts(items_fts, rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
+        VALUES ('delete', old.id, old.title, old.author, old.summary, old.raw_text, old.structured_md, old.fact_check_md, old.deconstruct_md);
+        INSERT INTO items_fts(rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
+        VALUES (new.id, new.title, new.author, new.summary, new.raw_text, new.structured_md, new.fact_check_md, new.deconstruct_md);
+    END
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS skills (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        markdown TEXT NOT NULL,
+        export_path TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_skills_item ON skills(item_id)",
+    """
+    CREATE TABLE IF NOT EXISTS sync_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        added_count INTEGER NOT NULL DEFAULT 0,
+        updated_count INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT NOT NULL DEFAULT '',
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL DEFAULT ''
+    )
+    """,
+)
 
-CREATE TABLE IF NOT EXISTS items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    url TEXT NOT NULL,
-    canonical_url TEXT NOT NULL UNIQUE,
-    platform TEXT NOT NULL DEFAULT 'web',
-    title TEXT NOT NULL,
-    author TEXT NOT NULL DEFAULT '',
-    summary TEXT NOT NULL DEFAULT '',
-    raw_text TEXT NOT NULL DEFAULT '',
-    transcript_path TEXT NOT NULL DEFAULT '',
-    cover_url TEXT NOT NULL DEFAULT '',
-    audio_url TEXT NOT NULL DEFAULT '',
-    duration_sec INTEGER NOT NULL DEFAULT 0,
-    folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
-    folder_locked INTEGER NOT NULL DEFAULT 0,
-    is_read INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'queued',
-    pattern TEXT NOT NULL DEFAULT 'default',
-    last_error TEXT NOT NULL DEFAULT '',
-    content_route TEXT NOT NULL DEFAULT 'standard',
-    structured_md TEXT NOT NULL DEFAULT '',
-    fact_check_md TEXT NOT NULL DEFAULT '',
-    deconstruct_md TEXT NOT NULL DEFAULT '',
-    deconstruct_status TEXT NOT NULL DEFAULT 'pending',
-    source_meta_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_items_platform ON items(platform);
-CREATE INDEX IF NOT EXISTS idx_items_folder ON items(folder_id);
-CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
-CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-    title,
-    author,
-    summary,
-    raw_text,
-    structured_md,
-    fact_check_md,
-    deconstruct_md,
-    content='items',
-    content_rowid='id',
-    tokenize='unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
-    INSERT INTO items_fts(rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
-    VALUES (new.id, new.title, new.author, new.summary, new.raw_text, new.structured_md, new.fact_check_md, new.deconstruct_md);
-END;
-
-CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
-    INSERT INTO items_fts(items_fts, rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
-    VALUES ('delete', old.id, old.title, old.author, old.summary, old.raw_text, old.structured_md, old.fact_check_md, old.deconstruct_md);
-END;
-
-CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
-    INSERT INTO items_fts(items_fts, rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
-    VALUES ('delete', old.id, old.title, old.author, old.summary, old.raw_text, old.structured_md, old.fact_check_md, old.deconstruct_md);
-    INSERT INTO items_fts(rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
-    VALUES (new.id, new.title, new.author, new.summary, new.raw_text, new.structured_md, new.fact_check_md, new.deconstruct_md);
-END;
-
-CREATE TABLE IF NOT EXISTS skills (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
-    slug TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    markdown TEXT NOT NULL,
-    export_path TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_skills_item ON skills(item_id);
-
-CREATE TABLE IF NOT EXISTS sync_runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'running',
-    added_count INTEGER NOT NULL DEFAULT 0,
-    updated_count INTEGER NOT NULL DEFAULT 0,
-    error_message TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL,
-    finished_at TEXT NOT NULL DEFAULT ''
-);
-"""
+SCHEMA_SQL = ";\n".join(stmt.strip() for stmt in SCHEMA_STATEMENTS) + ";\n"
 
 
 class Storage:
@@ -178,22 +227,31 @@ class Storage:
     def connect(self) -> Iterator[sqlite3.Connection]:
         if self.read_only:
             db_uri = f"{self.config.db_path.resolve().as_uri()}?mode=ro"
-            conn = sqlite3.connect(db_uri, uri=True, timeout=10.0)
+            conn = sqlite3.connect(db_uri, uri=True, timeout=30.0)
             conn.row_factory = sqlite3.Row
             try:
                 conn.execute("PRAGMA query_only=ON;")
-                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute("PRAGMA busy_timeout=15000;")
                 yield conn
             finally:
                 conn.close()
             return
 
-        conn = sqlite3.connect(str(self.config.db_path), timeout=10.0)
+        conn = sqlite3.connect(str(self.config.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA busy_timeout=15000;")
+            for attempt in range(10):
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    break
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" in msg or "busy" in msg) and attempt < 9:
+                        time.sleep(0.02 * (attempt + 1))
+                        continue
+                    raise
             conn.execute("PRAGMA foreign_keys=ON;")
-            conn.execute("PRAGMA busy_timeout=5000;")
             yield conn
             conn.commit()
         except Exception:
@@ -204,20 +262,50 @@ class Storage:
 
     def _init_db(self) -> None:
         now = utc_now()
-        with self.connect() as conn:
-            conn.executescript(SCHEMA_SQL)
-            self._migrate_db(conn)
-            for slug, name, icon in DEFAULT_FOLDERS:
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO folders (slug, name, icon, is_default, created_at)
-                    VALUES (?, ?, ?, 1, ?)
-                    """,
-                    (slug, name, icon, now),
-                )
+        for attempt in range(15):
+            conn = sqlite3.connect(str(self.config.db_path), timeout=30.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA busy_timeout=15000;")
+                conn.execute("PRAGMA foreign_keys=ON;")
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("BEGIN IMMEDIATE")
+                for stmt in SCHEMA_STATEMENTS:
+                    conn.execute(stmt)
+                self._migrate_db(conn)
+                for slug, name, icon in DEFAULT_FOLDERS:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO folders (slug, name, icon, is_default, created_at)
+                        VALUES (?, ?, ?, 1, ?)
+                        """,
+                        (slug, name, icon, now),
+                    )
+                conn.execute("COMMIT")
+                return
+            except sqlite3.OperationalError as exc:
+                if conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 14:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+            except Exception:
+                if conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                raise
+            finally:
+                conn.close()
 
     def _migrate_db(self, conn: sqlite3.Connection) -> None:
-        """Idempotently upgrade legacy v0.1.x databases without losing data."""
+        """Idempotently upgrade legacy v0.1.x databases inside an active BEGIN IMMEDIATE transaction."""
         cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()}
         if "pattern" not in cols:
             conn.execute("ALTER TABLE items ADD COLUMN pattern TEXT NOT NULL DEFAULT 'default'")
@@ -236,6 +324,11 @@ class Storage:
                         "UPDATE items SET last_error = ? WHERE id = ?",
                         (str(meta["last_error"]), r["id"]),
                     )
+        if "processing_started_at" not in cols:
+            conn.execute("ALTER TABLE items ADD COLUMN processing_started_at TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                "UPDATE items SET processing_started_at = updated_at WHERE status = 'processing' AND processing_started_at = ''"
+            )
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_items_pattern ON items(pattern)")
         conn.execute("UPDATE items SET status = 'queued' WHERE status = 'pending'")
@@ -344,10 +437,18 @@ class Storage:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     pre = conn.execute(
-                        "SELECT id, raw_text, source_meta_json FROM items WHERE canonical_url = ?",
+                        "SELECT id, status, raw_text, source_meta_json FROM items WHERE canonical_url = ?",
                         (canon,),
                     ).fetchone()
                     existed = pre is not None
+
+                    # Never allow re-enqueueing to clobber an item currently in active 'processing'
+                    if reset_status and pre is not None and str(pre["status"] or "") == "processing":
+                        current_row = conn.execute(
+                            "SELECT * FROM items WHERE id = ?",
+                            (pre["id"],),
+                        ).fetchone()
+                        return dict(current_row), False
 
                     effective_raw = clean_raw
                     effective_replace = replace_raw_text
@@ -391,9 +492,10 @@ class Storage:
                             cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE items.cover_url END,
                             audio_url = CASE WHEN excluded.audio_url != '' THEN excluded.audio_url ELSE items.audio_url END,
                             duration_sec = MAX(excluded.duration_sec, items.duration_sec),
-                            pattern = CASE WHEN ? = 1 THEN excluded.pattern ELSE items.pattern END,
-                            status = CASE WHEN ? = 1 THEN excluded.status ELSE items.status END,
-                            last_error = CASE WHEN ? = 1 THEN '' ELSE items.last_error END,
+                            pattern = CASE WHEN ? = 1 AND items.status != 'processing' THEN excluded.pattern ELSE items.pattern END,
+                            status = CASE WHEN ? = 1 AND items.status != 'processing' THEN excluded.status ELSE items.status END,
+                            last_error = CASE WHEN ? = 1 AND items.status != 'processing' THEN '' ELSE items.last_error END,
+                            processing_started_at = CASE WHEN ? = 1 AND items.status != 'processing' THEN '' ELSE items.processing_started_at END,
                             source_meta_json = CASE WHEN ? = 1 THEN excluded.source_meta_json ELSE items.source_meta_json END,
                             updated_at = excluded.updated_at
                         RETURNING *
@@ -419,6 +521,7 @@ class Storage:
                             has_pattern,
                             1 if reset_status else 0,
                             1 if reset_status else 0,
+                            1 if reset_status else 0,
                             has_meta,
                         ),
                     ).fetchone()
@@ -433,12 +536,14 @@ class Storage:
 
     def get_item(self, item_id: int, include_transcript: bool = False) -> dict[str, Any] | None:
         with self.connect() as conn:
-            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
+            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error", "processing_started_at"}
             extra_cols = ""
             if "pattern" not in cols:
                 extra_cols += ", 'default' AS pattern"
             if "last_error" not in cols:
                 extra_cols += ", '' AS last_error"
+            if "processing_started_at" not in cols:
+                extra_cols += ", '' AS processing_started_at"
             query = f"""
             SELECT
                 i.*{extra_cols},
@@ -564,8 +669,8 @@ class Storage:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 200))
-        offset = max(0, int(offset))
+        limit = validate_limit(limit, default=50, minimum=1, maximum=200)
+        offset = validate_offset(offset, default=0)
         joins, where_sql, params = self._build_item_filters(
             platform=platform,
             folder_id=folder_id,
@@ -576,14 +681,15 @@ class Storage:
             query=query,
         )
         with self.connect() as conn:
-            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
+            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error", "processing_started_at"}
             pattern_expr = "i.pattern" if "pattern" in cols else "'default' AS pattern"
             error_expr = "i.last_error" if "last_error" in cols else "'' AS last_error"
+            started_expr = "i.processing_started_at" if "processing_started_at" in cols else "'' AS processing_started_at"
             sql = f"""
             SELECT
                 i.id, i.url, i.canonical_url, i.platform, i.title, i.author, i.summary,
                 i.cover_url, i.audio_url, i.duration_sec, i.folder_id, i.folder_locked,
-                i.is_read, i.status, {pattern_expr}, {error_expr},
+                i.is_read, i.status, {pattern_expr}, {error_expr}, {started_expr},
                 i.content_route, i.deconstruct_status,
                 i.created_at, i.updated_at,
                 (i.structured_md != '') AS has_structured,
@@ -654,73 +760,94 @@ class Storage:
         error_message: str | None = None,
     ) -> dict[str, Any] | None:
         """Persist AI pipeline output while strictly respecting folder_locked=1."""
-        now = utc_now()
         norm_status = normalize_item_status(status)
         err_text = str(error_message or "").strip()
-        with self.connect() as conn:
-            current = conn.execute(
-                "SELECT folder_id, folder_locked, pattern, source_meta_json FROM items WHERE id = ?",
-                (item_id,),
-            ).fetchone()
-            if not current:
-                return None
-            new_folder_id = current["folder_id"]
-            if not current["folder_locked"] and suggested_folder_slug:
-                folder_row = conn.execute(
-                    "SELECT id FROM folders WHERE slug = ?",
-                    (suggested_folder_slug,),
-                ).fetchone()
-                if folder_row:
-                    new_folder_id = folder_row["id"]
-
-            meta_json = current["source_meta_json"] or "{}"
+        for attempt in range(6):
+            now = utc_now()
             try:
-                meta = json.loads(meta_json)
-                if not isinstance(meta, dict):
-                    meta = {}
-            except json.JSONDecodeError:
-                meta = {}
-            if err_text:
-                meta["last_error"] = err_text
-            else:
-                meta.pop("last_error", None)
+                with self.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    current = conn.execute(
+                        "SELECT folder_id, folder_locked, pattern, processing_started_at, source_meta_json FROM items WHERE id = ?",
+                        (item_id,),
+                    ).fetchone()
+                    if not current:
+                        return None
+                    new_folder_id = current["folder_id"]
+                    if not current["folder_locked"] and suggested_folder_slug:
+                        folder_row = conn.execute(
+                            "SELECT id FROM folders WHERE slug = ?",
+                            (suggested_folder_slug,),
+                        ).fetchone()
+                        if folder_row:
+                            new_folder_id = folder_row["id"]
 
-            next_pattern = (pattern.strip().lower() if pattern and pattern.strip() else (current["pattern"] or "default"))
+                    meta_json = current["source_meta_json"] or "{}"
+                    try:
+                        meta = json.loads(meta_json)
+                        if not isinstance(meta, dict):
+                            meta = {}
+                    except json.JSONDecodeError:
+                        meta = {}
+                    if err_text:
+                        meta["last_error"] = err_text
+                    else:
+                        meta.pop("last_error", None)
 
-            conn.execute(
-                """
-                UPDATE items
-                SET content_route = ?,
-                    summary = ?,
-                    structured_md = ?,
-                    fact_check_md = ?,
-                    deconstruct_md = ?,
-                    deconstruct_status = ?,
-                    folder_id = ?,
-                    status = ?,
-                    pattern = ?,
-                    last_error = ?,
-                    source_meta_json = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    content_route,
-                    summary,
-                    structured_md,
-                    fact_check_md,
-                    deconstruct_md,
-                    deconstruct_status,
-                    new_folder_id,
-                    norm_status,
-                    next_pattern,
-                    err_text,
-                    json.dumps(meta, ensure_ascii=False),
-                    now,
-                    item_id,
-                ),
-            )
-        return self.get_item(item_id)
+                    next_pattern = (
+                        pattern.strip().lower()
+                        if pattern and pattern.strip()
+                        else (current["pattern"] or "default")
+                    )
+                    next_started = (
+                        (current["processing_started_at"] or utc_now_precise())
+                        if norm_status == "processing"
+                        else ""
+                    )
+
+                    conn.execute(
+                        """
+                        UPDATE items
+                        SET content_route = ?,
+                            summary = ?,
+                            structured_md = ?,
+                            fact_check_md = ?,
+                            deconstruct_md = ?,
+                            deconstruct_status = ?,
+                            folder_id = ?,
+                            status = ?,
+                            pattern = ?,
+                            last_error = ?,
+                            processing_started_at = ?,
+                            source_meta_json = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            content_route,
+                            summary,
+                            structured_md,
+                            fact_check_md,
+                            deconstruct_md,
+                            deconstruct_status,
+                            new_folder_id,
+                            norm_status,
+                            next_pattern,
+                            err_text,
+                            next_started,
+                            json.dumps(meta, ensure_ascii=False),
+                            now,
+                            item_id,
+                        ),
+                    )
+                return self.get_item(item_id)
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 5:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError("Failed to save AI results after retries")
 
     def mark_item_status(
         self,
@@ -730,37 +857,112 @@ class Storage:
         error_message: str = "",
         pattern: str | None = None,
     ) -> dict[str, Any] | None:
-        """Update item processing status, last_error, optional pattern, and metadata."""
-        now = utc_now()
+        """Update item processing status, last_error, optional pattern, and lease timestamp."""
         norm_status = normalize_item_status(status)
         err_text = str(error_message or "").strip()
-        with self.connect() as conn:
-            current = conn.execute(
-                "SELECT pattern, source_meta_json FROM items WHERE id = ?",
-                (item_id,),
-            ).fetchone()
-            if not current:
-                return None
+        for attempt in range(6):
+            now = utc_now()
             try:
-                meta = json.loads(current["source_meta_json"] or "{}")
-                if not isinstance(meta, dict):
-                    meta = {}
-            except json.JSONDecodeError:
-                meta = {}
-            if err_text:
-                meta["last_error"] = err_text
-            else:
-                meta.pop("last_error", None)
-            next_pattern = (pattern.strip().lower() if pattern and pattern.strip() else (current["pattern"] or "default"))
-            conn.execute(
-                """
-                UPDATE items
-                SET status = ?, pattern = ?, last_error = ?, source_meta_json = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (norm_status, next_pattern, err_text, json.dumps(meta, ensure_ascii=False), now, item_id),
-            )
-        return self.get_item(item_id)
+                with self.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    current = conn.execute(
+                        "SELECT pattern, processing_started_at, source_meta_json FROM items WHERE id = ?",
+                        (item_id,),
+                    ).fetchone()
+                    if not current:
+                        return None
+                    try:
+                        meta = json.loads(current["source_meta_json"] or "{}")
+                        if not isinstance(meta, dict):
+                            meta = {}
+                    except json.JSONDecodeError:
+                        meta = {}
+                    if err_text:
+                        meta["last_error"] = err_text
+                    else:
+                        meta.pop("last_error", None)
+                    next_pattern = (
+                        pattern.strip().lower()
+                        if pattern and pattern.strip()
+                        else (current["pattern"] or "default")
+                    )
+                    next_started = (
+                        (current["processing_started_at"] or utc_now_precise())
+                        if norm_status == "processing"
+                        else ""
+                    )
+                    conn.execute(
+                        """
+                        UPDATE items
+                        SET status = ?, pattern = ?, last_error = ?, processing_started_at = ?, source_meta_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (norm_status, next_pattern, err_text, next_started, json.dumps(meta, ensure_ascii=False), now, item_id),
+                    )
+                return self.get_item(item_id)
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 5:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError("Failed to mark item status after retries")
+
+    def reclaim_stale_processing(
+        self,
+        *,
+        stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
+        error_message: str = "Processing lease expired (reclaimed stale worker lock)",
+    ) -> int:
+        """Transition expired 'processing' rows back to 'failed' so they never stay stuck as zombies."""
+        for attempt in range(6):
+            now_dt = datetime.now(timezone.utc)
+            now = utc_now()
+            reclaimed = 0
+            try:
+                with self.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    rows = conn.execute(
+                        "SELECT id, processing_started_at, updated_at, source_meta_json FROM items WHERE status = 'processing'"
+                    ).fetchall()
+                    for row in rows:
+                        if not _is_processing_stale(
+                            str(row["processing_started_at"] or ""),
+                            str(row["updated_at"] or ""),
+                            now_dt=now_dt,
+                            stale_after_sec=stale_after_sec,
+                        ):
+                            continue
+                        try:
+                            meta = json.loads(row["source_meta_json"] or "{}")
+                            if not isinstance(meta, dict):
+                                meta = {}
+                        except json.JSONDecodeError:
+                            meta = {}
+                        meta["last_error"] = error_message
+                        cur = conn.execute(
+                            """
+                            UPDATE items
+                            SET status = 'failed', last_error = ?, processing_started_at = '', source_meta_json = ?, updated_at = ?
+                            WHERE id = ? AND status = 'processing' AND processing_started_at = ?
+                            """,
+                            (
+                                error_message,
+                                json.dumps(meta, ensure_ascii=False),
+                                now,
+                                row["id"],
+                                str(row["processing_started_at"] or ""),
+                            ),
+                        )
+                        reclaimed += int(cur.rowcount or 0)
+                return reclaimed
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 5:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError("Failed to reclaim stale processing items after retries")
 
     def claim_item_for_processing(
         self,
@@ -769,27 +971,37 @@ class Storage:
         allowed_statuses: Sequence[str] | None = None,
         allow_any_status: bool = False,
         pattern: str | None = None,
+        stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
     ) -> dict[str, Any] | None:
-        """Atomically claim an item by transitioning its status to 'processing'."""
+        """Atomically claim an item (or reclaim an expired processing lease) by setting status='processing'."""
         allowed = tuple(allowed_statuses or ("queued", "pending"))
         for attempt in range(6):
+            now_dt = datetime.now(timezone.utc)
             now = utc_now()
+            lease_started = utc_now_precise()
             try:
                 with self.connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     row = conn.execute(
-                        "SELECT id, status, pattern, source_meta_json FROM items WHERE id = ?",
+                        "SELECT id, status, pattern, processing_started_at, updated_at, source_meta_json FROM items WHERE id = ?",
                         (item_id,),
                     ).fetchone()
                     if not row:
                         return None
                     cur_status = str(row["status"] or "")
-                    if allow_any_status:
-                        if cur_status == "processing":
+                    old_started = str(row["processing_started_at"] or "")
+                    reclaiming_stale = False
+                    if cur_status == "processing":
+                        if not _is_processing_stale(
+                            old_started,
+                            str(row["updated_at"] or ""),
+                            now_dt=now_dt,
+                            stale_after_sec=stale_after_sec,
+                        ):
                             return None
-                    else:
-                        if cur_status not in allowed:
-                            return None
+                        reclaiming_stale = True
+                    elif not allow_any_status and cur_status not in allowed:
+                        return None
 
                     try:
                         meta = json.loads(row["source_meta_json"] or "{}")
@@ -804,24 +1016,33 @@ class Storage:
                         else (row["pattern"] or "default")
                     )
 
-                    if allow_any_status:
+                    if reclaiming_stale:
                         cur = conn.execute(
                             """
                             UPDATE items
-                            SET status = 'processing', pattern = ?, last_error = '', source_meta_json = ?, updated_at = ?
+                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, source_meta_json = ?, updated_at = ?
+                            WHERE id = ? AND status = 'processing' AND processing_started_at = ?
+                            """,
+                            (next_pattern, lease_started, json.dumps(meta, ensure_ascii=False), now, item_id, old_started),
+                        )
+                    elif allow_any_status:
+                        cur = conn.execute(
+                            """
+                            UPDATE items
+                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, source_meta_json = ?, updated_at = ?
                             WHERE id = ? AND status != 'processing'
                             """,
-                            (next_pattern, json.dumps(meta, ensure_ascii=False), now, item_id),
+                            (next_pattern, lease_started, json.dumps(meta, ensure_ascii=False), now, item_id),
                         )
                     else:
                         placeholders = ", ".join("?" for _ in allowed)
                         cur = conn.execute(
                             f"""
                             UPDATE items
-                            SET status = 'processing', pattern = ?, last_error = '', source_meta_json = ?, updated_at = ?
+                            SET status = 'processing', pattern = ?, last_error = '', processing_started_at = ?, source_meta_json = ?, updated_at = ?
                             WHERE id = ? AND status IN ({placeholders})
                             """,
-                            (next_pattern, json.dumps(meta, ensure_ascii=False), now, item_id, *allowed),
+                            (next_pattern, lease_started, json.dumps(meta, ensure_ascii=False), now, item_id, *allowed),
                         )
                     if cur.rowcount == 0:
                         return None
@@ -836,7 +1057,7 @@ class Storage:
 
     def list_queue_items(self, *, include_failed: bool = False, limit: int = 20) -> list[dict[str, Any]]:
         """List queued (and optionally failed/partial) items in FIFO order for batch processing."""
-        limit = max(1, min(int(limit), 200))
+        limit = validate_limit(limit, default=20, minimum=1, maximum=200)
         statuses = ("queued", "pending", "failed", "error", "partial") if include_failed else ("queued", "pending")
         placeholders = ", ".join("?" for _ in statuses)
         with self.connect() as conn:
@@ -865,7 +1086,7 @@ class Storage:
 
     def get_queue_summary(self, *, limit: int = 50) -> dict[str, Any]:
         """Return queue counts across states plus lists of queued, processing, and failed items."""
-        limit = max(1, min(int(limit), 200))
+        limit = validate_limit(limit, default=50, minimum=1, maximum=200)
         counts = {"queued": 0, "processing": 0, "ready": 0, "partial": 0, "failed": 0, "total": 0}
         with self.connect() as conn:
             cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
@@ -1126,8 +1347,8 @@ class Storage:
             return int(conn.execute("SELECT COUNT(*) FROM skills").fetchone()[0])
 
     def list_skills(self, query: str | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 200))
-        offset = max(0, int(offset))
+        limit = validate_limit(limit, default=100, minimum=1, maximum=200)
+        offset = validate_offset(offset, default=0)
         with self.connect() as conn:
             if query and query.strip():
                 like = f"%{query.strip()}%"

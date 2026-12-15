@@ -310,6 +310,8 @@ favbrain analyze 1 --pattern fact_check
 favbrain distill 1 --export-dir ~/.cursor/skills
 ```
 
+- **Note on `--pattern skill_distill` & CLI Exit Codes**: `--pattern skill_distill` always exports a `SKILL.md` even if `--no-auto-distill` is passed. Exit codes: `0` = all succeeded; `1` = runtime/pattern error or batch finished with `partial`/`failed` items; `2` = invalid CLI flags or out-of-range `--limit` (`1..200`).
+
 ---
 
 ## Compliance & Privacy

@@ -19,7 +19,7 @@ from favbrain.ai_engine import (
     process_queue,
     summarize_batch_results,
 )
-from favbrain.config import AppConfig, configure_utf8_stdio
+from favbrain.config import AppConfig, configure_utf8_stdio, validate_limit
 from favbrain.demo import seed_demo_data
 from favbrain.ingest import (
     import_bookmarks_html,
@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument("item_id", type=int, help="Numeric item ID")
     p_ana.add_argument("--pattern", default="default", help="Pattern name (default: default)")
     p_ana.add_argument("--provider", default=None, help="AI provider: auto|ollama|openai|anthropic|gemini|cli|mock")
-    p_ana.add_argument("--no-auto-distill", action="store_true", help="Skip automatic SKILL.md distillation")
+    p_ana.add_argument("--no-auto-distill", action="store_true", help="Skip automatic SKILL.md distillation (note: --pattern skill_distill always distills)")
 
     # importers
     p_bm = sub.add_parser("import-bookmarks", help="Import Chrome/Safari/Edge Netscape bookmarks HTML")
@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--limit", type=int, default=20, help="Max queued items to process")
     p_proc.add_argument("--retry-failed", action="store_true", help="Also retry failed and partial items in queue")
     p_proc.add_argument("--pattern", default=None, help="Override Pattern name for processed items")
-    p_proc.add_argument("--no-auto-distill", action="store_true", help="Skip automatic SKILL.md distillation")
+    p_proc.add_argument("--no-auto-distill", action="store_true", help="Skip automatic SKILL.md distillation (note: --pattern skill_distill always distills)")
 
     # distill
     p_dist = sub.add_parser("distill", help="Distill a stashed item into a standalone SKILL.md")
@@ -195,7 +195,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "queue":
-        summary = storage.get_queue_summary(limit=args.limit)
+        try:
+            limit = validate_limit(args.limit, default=50, minimum=1, maximum=200, field_name="--limit")
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        summary = storage.get_queue_summary(limit=limit)
         if args.as_json:
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             return 0
@@ -239,6 +244,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         item = res["item"]
         if args.queue:
+            if res.get("already_processing"):
+                print(f"Item #{item['id']} [{item['platform']}] is currently processing; left untouched.")
+                return 0
             print(f"Queued item #{item['id']} [{item['platform']}] (pattern={item['pattern']}, status={item['status']}): {item['title']}")
             return 0
         verb = "Added" if res["created"] else "Updated"
@@ -302,8 +310,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "import-github":
+        try:
+            limit = validate_limit(args.limit, default=100, minimum=1, maximum=1000, field_name="--limit")
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         from_json = Path(args.from_json) if args.from_json else None
-        res = import_github(storage, from_json=from_json, limit=args.limit, fetch_readme=args.fetch_readme)
+        res = import_github(storage, from_json=from_json, limit=limit, fetch_readme=args.fetch_readme)
         print(f"Imported GitHub stars: added={res['added']}, updated={res['updated']}, total={res['total']}")
         return 0
 
@@ -357,10 +370,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"  Distilled SKILL.md -> {res['skill']['export_path']}")
             return 0
         else:
+            try:
+                limit = validate_limit(args.limit, default=20, minimum=1, maximum=200, field_name="--limit")
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
             results = process_queue(
                 storage,
                 provider_name=args.provider,
-                limit=args.limit,
+                limit=limit,
                 retry_failed=args.retry_failed,
                 pattern=validated_pattern,
                 auto_distill=not args.no_auto_distill,
@@ -385,8 +403,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "search":
-        items = storage.list_items(query=args.query, platform=args.platform, limit=args.limit)
-        skills = storage.list_skills(query=args.query, limit=args.limit)
+        try:
+            limit = validate_limit(args.limit, default=15, minimum=1, maximum=200, field_name="--limit")
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        items = storage.list_items(query=args.query, platform=args.platform, limit=limit)
+        skills = storage.list_skills(query=args.query, limit=limit)
         if args.as_json:
             print(json.dumps({"query": args.query, "items": items, "skills": skills}, ensure_ascii=False, indent=2))
             return 0

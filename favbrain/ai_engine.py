@@ -11,10 +11,11 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from favbrain.config import validate_limit
 from favbrain.ingest import hydrate_queued_item
 from favbrain.patterns import PatternSpec, load_pattern
 from favbrain.providers import LLMProvider, MockHeuristicProvider, resolve_provider
-from favbrain.storage import Storage, slugify
+from favbrain.storage import DEFAULT_PROCESSING_LEASE_SEC, Storage, slugify
 from favbrain.transcribe import detect_local_asr_backend, transcribe_media_to_archive
 
 FOLDER_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
@@ -717,18 +718,19 @@ def process_item(
     pattern: str | None = None,
     from_queue: bool = False,
     retry_failed: bool = False,
+    stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
 ) -> dict[str, Any]:
     """Run the modular Pattern + Queue AI processing pipeline on a single item."""
     item = storage.get_item(item_id, include_transcript=True)
     if not item:
         raise KeyError(f"Item {item_id} not found")
 
-    requested_pattern = (
-        pattern.strip()
-        if (pattern is not None and pattern.strip())
-        else str(item.get("pattern") or "default")
-    )
-    pattern_spec = load_pattern(requested_pattern, patterns_dir=storage.config.patterns_dir)
+    explicit_pattern = pattern.strip() if (pattern is not None and pattern.strip()) else None
+    pattern_spec: PatternSpec | None = None
+    claim_pattern: str | None = None
+    if explicit_pattern is not None:
+        pattern_spec = load_pattern(explicit_pattern, patterns_dir=storage.config.patterns_dir)
+        claim_pattern = pattern_spec.name
 
     if from_queue:
         allowed = (
@@ -739,7 +741,8 @@ def process_item(
         claimed = storage.claim_item_for_processing(
             item_id,
             allowed_statuses=allowed,
-            pattern=pattern_spec.name,
+            pattern=claim_pattern,
+            stale_after_sec=stale_after_sec,
         )
         if claimed is None:
             return {
@@ -747,7 +750,7 @@ def process_item(
                 "skipped": True,
                 "route": classify_route(item),
                 "provider": "none",
-                "pattern": pattern_spec.name,
+                "pattern": claim_pattern or str(item.get("pattern") or "default"),
                 "skill": None,
                 "error": None,
             }
@@ -755,14 +758,20 @@ def process_item(
         claimed = storage.claim_item_for_processing(
             item_id,
             allow_any_status=True,
-            pattern=pattern_spec.name,
+            pattern=claim_pattern,
+            stale_after_sec=stale_after_sec,
         )
         if claimed is None:
             raise RuntimeError(f"Item {item_id} is already processing")
 
     item = claimed
+    resolved_pattern_name = claim_pattern or str(item.get("pattern") or "default")
 
     try:
+        if pattern_spec is None:
+            pattern_spec = load_pattern(resolved_pattern_name, patterns_dir=storage.config.patterns_dir)
+            resolved_pattern_name = pattern_spec.name
+
         item = hydrate_queued_item(storage, item)
 
         # Optional local Whisper fallback when audio_url is present without a transcript yet
@@ -790,56 +799,71 @@ def process_item(
             source_text=source_text,
             pattern_spec=pattern_spec,
         )
-    except Exception as exc:
-        storage.mark_item_status(
-            item_id,
-            status="failed",
-            error_message=str(exc),
-            pattern=pattern_spec.name,
-        )
-        raise
 
-    if pattern_spec.auto_distill_override is True:
-        will_distill = True
-    elif pattern_spec.auto_distill_override is False:
-        will_distill = False
-    else:
-        will_distill = auto_distill and _is_auto_distill_eligible(item, route, source_text)
+        if pattern_spec.auto_distill_override is True:
+            will_distill = True
+        elif pattern_spec.auto_distill_override is False:
+            will_distill = False
+        else:
+            will_distill = auto_distill and _is_auto_distill_eligible(item, route, source_text)
 
-    initial_status = "partial" if will_distill else "ready"
-
-    updated = storage.save_ai_results(
-        item_id,
-        content_route=route,
-        summary=summary,
-        structured_md=structured_md,
-        fact_check_md=fact_check_md,
-        deconstruct_md=deconstruct_md,
-        deconstruct_status=deconstruct_status,
-        suggested_folder_slug=folder_slug,
-        status=initial_status,
-        pattern=pattern_spec.name,
-    )
-
-    skill = None
-    distill_error: str | None = None
-    if will_distill:
-        try:
-            skill = distill_skill(storage, item_id, provider=llm)
-            storage.mark_item_status(
+        skill = None
+        distill_error: str | None = None
+        if will_distill:
+            # Keep status='processing' until distillation completes so concurrent workers cannot claim/re-export
+            updated = storage.save_ai_results(
                 item_id,
+                content_route=route,
+                summary=summary,
+                structured_md=structured_md,
+                fact_check_md=fact_check_md,
+                deconstruct_md=deconstruct_md,
+                deconstruct_status=deconstruct_status,
+                suggested_folder_slug=folder_slug,
+                status="processing",
+                pattern=pattern_spec.name,
+            )
+            try:
+                skill = distill_skill(storage, item_id, provider=llm)
+            except Exception as distill_exc:
+                distill_error = str(distill_exc)
+                storage.mark_item_status(
+                    item_id,
+                    status="partial",
+                    error_message=f"Skill distillation failed: {distill_exc}",
+                    pattern=pattern_spec.name,
+                )
+            else:
+                storage.mark_item_status(
+                    item_id,
+                    status="ready",
+                    error_message="",
+                    pattern=pattern_spec.name,
+                )
+        else:
+            updated = storage.save_ai_results(
+                item_id,
+                content_route=route,
+                summary=summary,
+                structured_md=structured_md,
+                fact_check_md=fact_check_md,
+                deconstruct_md=deconstruct_md,
+                deconstruct_status=deconstruct_status,
+                suggested_folder_slug=folder_slug,
                 status="ready",
-                error_message="",
                 pattern=pattern_spec.name,
             )
-        except Exception as exc:
-            distill_error = str(exc)
+    except Exception as exc:
+        try:
             storage.mark_item_status(
                 item_id,
-                status="partial",
-                error_message=f"Skill distillation failed: {exc}",
-                pattern=pattern_spec.name,
+                status="failed",
+                error_message=str(exc),
+                pattern=resolved_pattern_name,
             )
+        except Exception:
+            pass
+        raise
 
     return {
         "item": storage.get_item(item_id) or updated,
@@ -859,10 +883,13 @@ def process_queue(
     retry_failed: bool = False,
     pattern: str | None = None,
     auto_distill: bool = True,
+    stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
 ) -> list[dict[str, Any]]:
     """Process queued items (and optionally failed/partial items) serially without aborting on per-item errors."""
+    limit = validate_limit(limit, default=20, minimum=1, maximum=200)
     if pattern is not None and pattern.strip():
         load_pattern(pattern, patterns_dir=storage.config.patterns_dir)
+    storage.reclaim_stale_processing(stale_after_sec=stale_after_sec)
     llm = resolve_provider(provider_name)
     candidates = storage.list_queue_items(include_failed=retry_failed, limit=limit)
     results: list[dict[str, Any]] = []
@@ -876,6 +903,7 @@ def process_queue(
                 pattern=pattern,
                 from_queue=True,
                 retry_failed=retry_failed,
+                stale_after_sec=stale_after_sec,
             )
             if not res.get("skipped"):
                 results.append(res)
@@ -901,6 +929,7 @@ def process_pending(
     auto_distill: bool = True,
     retry_failed: bool = False,
     pattern: str | None = None,
+    stale_after_sec: float = DEFAULT_PROCESSING_LEASE_SEC,
 ) -> list[dict[str, Any]]:
     """Backward-compatible alias for process_queue()."""
     return process_queue(
@@ -910,6 +939,7 @@ def process_pending(
         retry_failed=retry_failed,
         pattern=pattern,
         auto_distill=auto_distill,
+        stale_after_sec=stale_after_sec,
     )
 
 

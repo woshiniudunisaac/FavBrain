@@ -431,7 +431,14 @@ def ingest_url(
             pattern=clean_pattern,
             reset_status=True,
         )
-        return {"item": item, "created": created, "transcription": None, "queued": True}
+        return {
+            "item": item,
+            "created": created,
+            "transcription": None,
+            "queued": item.get("status") == "queued",
+            "already_processing": item.get("status") == "processing",
+            "hint": "",
+        }
 
     extracted: dict[str, Any] = {
         "title": title_override or url,

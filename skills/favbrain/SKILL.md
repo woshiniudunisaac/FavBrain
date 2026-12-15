@@ -1,6 +1,6 @@
 ---
 name: favbrain
-description: Zero-install local bookmark brain and knowledge distiller. Use whenever the user drops a bare URL, bookmark, article, video, podcast, social post, or GitHub repo, or asks to organize, fact-check, extract wisdom, do a viral teardown, or distill into SKILL.md. Triggers: "整理收藏", "吃灰收藏夹", "核查真伪", "爆款拆解", "深度提纯", "把文章/视频/播客蒸馏成 Skill", "存到 FavBrain", "搜一下我收藏的", "save to FavBrain", "turn bookmark into skill", "fact-check this bookmark", "extract_wisdom", "viral_teardown".
+description: "Zero-install local bookmark brain and knowledge distiller. Use whenever the user drops a bare URL, bookmark, article, video, podcast, social post, or GitHub repo, or asks to organize, fact-check, extract wisdom, do a viral teardown, or distill into SKILL.md. Triggers: \"整理收藏\", \"吃灰收藏夹\", \"核查真伪\", \"爆款拆解\", \"深度提纯\", \"把文章/视频/播客蒸馏成 Skill\", \"存到 FavBrain\", \"搜一下我收藏的\", \"save to FavBrain\", \"turn bookmark into skill\", \"fact-check this bookmark\", \"extract_wisdom\", \"viral_teardown\"."
 ---
 
 # FavBrain (Lite Skill Edition)

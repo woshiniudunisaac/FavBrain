@@ -165,6 +165,7 @@ favbrain add <url> --queue  ──▶  [queued] ──▶ [processing] ──▶
 - `favbrain queue`：查看 `queued / processing / ready / partial / failed` 队列分布及失败原因。
 - `favbrain process --limit 20 --retry-failed`：延迟补抓网页内容、串行运行 AI 并重试失败/部分成功条目。
 - **Web API & 工作台**：提供 `GET /api/patterns`、`GET /api/queue`、`POST /api/queue/process`，界面顶部与详情页可直接切换 Pattern 并一键 **Process Queue / Retry Failed**。
+- **强制蒸馏与 CLI 退出码约定**：`--pattern skill_distill` 始终会生成并导出 `SKILL.md`（不受 `--no-auto-distill` 跳过限制）。CLI 退出码：`0` = 全部成功；`1` = 运行期/Pattern 异常或批处理存在 `partial`/`failed`；`2` = 非法参数组合或 `--limit` 越界（如 `0` 或负数）。
 
 ---
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -50,6 +53,38 @@ class TestSkillBundle(unittest.TestCase):
         self.assertTrue(description, "YAML frontmatter 'description' must be non-empty")
         self.assertIn("整理收藏", description)
         self.assertIn("save to FavBrain", description)
+
+        # Strict YAML 1.2 validation: unquoted scalar with ': ' breaks YAML parsers
+        fm_block = re.match(r"^---\n(.*?)\n---\n", content, flags=re.DOTALL).group(1)
+        if ": " in description:
+            self.assertTrue(
+                description.startswith('"') and description.endswith('"'),
+                "Frontmatter description containing ': ' must be wrapped in double quotes for YAML 1.2 compliance",
+            )
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            parsed = yaml.safe_load(fm_block)
+            self.assertIsInstance(parsed, dict)
+            self.assertEqual(parsed.get("name"), "favbrain")
+            self.assertIn("整理收藏", parsed.get("description", ""))
+            self.assertIn("save to FavBrain", parsed.get("description", ""))
+        ruby = shutil.which("ruby")
+        if ruby:
+            proc = subprocess.run(
+                [ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+                input=fm_block,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            ruby_parsed = json.loads(proc.stdout)
+            self.assertEqual(ruby_parsed.get("name"), "favbrain")
+            self.assertIn("整理收藏", ruby_parsed.get("description", ""))
+            self.assertIn("save to FavBrain", ruby_parsed.get("description", ""))
 
         line_count = len(content.splitlines())
         self.assertLessEqual(line_count, 230, f"SKILL.md too long: {line_count} lines")

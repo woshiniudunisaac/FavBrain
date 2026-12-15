@@ -5,13 +5,17 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +27,8 @@ from favbrain.mcp_server import MCPServer
 from favbrain.patterns import MAX_PATTERN_BYTES, list_patterns, load_pattern
 from favbrain.server import create_server
 from favbrain.storage import Storage
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestPatternsAndQueue(unittest.TestCase):
@@ -594,6 +600,322 @@ class TestPatternsAndQueue(unittest.TestCase):
         assert done_mcp is not None
         self.assertEqual(done_mcp["status"], "ready")
         self.assertEqual(done_mcp["pattern"], "fact_check")
+
+    def test_save_failure_marks_failed_and_reclaims_stale_processing_lease(self) -> None:
+        item, _ = self.storage.upsert_item(
+            url="https://example.org/save-lock-fail",
+            title="Save Lock Item",
+            raw_text="Simple note for save failure recovery.",
+            status="queued",
+        )
+
+        with mock.patch.object(
+            self.storage,
+            "save_ai_results",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                process_item(self.storage, item["id"], provider_name="mock", auto_distill=False)
+
+        after_fail = self.storage.get_item(item["id"])
+        assert after_fail is not None
+        self.assertEqual(after_fail["status"], "failed")
+        self.assertIn("database is locked", after_fail["last_error"])
+
+        # Simulate a crashed worker leaving status='processing' with an expired lease timestamp
+        stale_ts = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        with self.storage.connect() as conn:
+            conn.execute(
+                "UPDATE items SET status = 'processing', processing_started_at = ?, last_error = '' WHERE id = ?",
+                (stale_ts, item["id"]),
+            )
+
+        # Fresh lease threshold (2 hours) must NOT reclaim active processing
+        self.assertIsNone(
+            self.storage.claim_item_for_processing(item["id"], allow_any_status=True, stale_after_sec=7200)
+        )
+
+        # Short lease threshold (60s) reclaims zombie 'processing' into 'failed' on queue pass
+        res_skip = process_queue(self.storage, provider_name="mock", retry_failed=False, stale_after_sec=60)
+        self.assertEqual(res_skip, [])
+        reclaimed = self.storage.get_item(item["id"])
+        assert reclaimed is not None
+        self.assertEqual(reclaimed["status"], "failed")
+        self.assertIn("lease expired", reclaimed["last_error"].lower())
+
+        # Direct claim_item_for_processing also reclaims an expired 'processing' row atomically
+        with self.storage.connect() as conn:
+            conn.execute(
+                "UPDATE items SET status = 'processing', processing_started_at = ?, last_error = '' WHERE id = ?",
+                (stale_ts, item["id"]),
+            )
+        results_retry = process_queue(
+            self.storage,
+            provider_name="mock",
+            retry_failed=True,
+            auto_distill=False,
+            stale_after_sec=60,
+        )
+        self.assertEqual(len(results_retry), 1)
+        recovered = self.storage.get_item(item["id"])
+        assert recovered is not None
+        self.assertEqual(recovered["status"], "ready")
+        self.assertEqual(recovered["last_error"], "")
+
+    def test_processing_stays_active_during_distill_and_reenqueue_does_not_clobber(self) -> None:
+        item, _ = self.storage.upsert_item(
+            url="https://example.org/distill-lock-test",
+            title="AI Agent Workflow Playbook",
+            raw_text=("Step-by-step AI agent workflow guide for reliable local execution. " * 6),
+            status="queued",
+            pattern="default",
+        )
+
+        from favbrain import ai_engine
+
+        real_distill = ai_engine.distill_skill
+        observed_during_distill: dict[str, object] = {}
+        distill_calls = 0
+
+        def spy_distill(storage_arg, item_id_arg, **kwargs):
+            nonlocal distill_calls
+            distill_calls += 1
+            live = storage_arg.get_item(item_id_arg)
+            assert live is not None
+            observed_during_distill["status_in_distill"] = live["status"]
+            # Concurrent retry queue run during distillation must NOT claim or double-export
+            concurrent_batch = process_queue(storage_arg, provider_name="mock", retry_failed=True)
+            observed_during_distill["concurrent_batch_len"] = len(concurrent_batch)
+            # Re-enqueueing same URL mid-processing must NOT reset status to queued or overwrite pattern
+            with mock.patch("favbrain.ingest.validate_public_url"):
+                re_q = ingest_url(storage_arg, item["url"], enqueue=True, pattern="fact_check")
+            observed_during_distill["reenqueue_queued"] = re_q["queued"]
+            observed_during_distill["reenqueue_already_processing"] = re_q["already_processing"]
+            observed_during_distill["status_after_reenqueue"] = re_q["item"]["status"]
+            observed_during_distill["pattern_after_reenqueue"] = re_q["item"]["pattern"]
+            return real_distill(storage_arg, item_id_arg, **kwargs)
+
+        with mock.patch("favbrain.ai_engine.distill_skill", side_effect=spy_distill):
+            res = process_item(self.storage, item["id"], provider_name="mock", auto_distill=True)
+
+        self.assertEqual(distill_calls, 1)
+        self.assertEqual(observed_during_distill["status_in_distill"], "processing")
+        self.assertEqual(observed_during_distill["concurrent_batch_len"], 0)
+        self.assertFalse(observed_during_distill["reenqueue_queued"])
+        self.assertTrue(observed_during_distill["reenqueue_already_processing"])
+        self.assertEqual(observed_during_distill["status_after_reenqueue"], "processing")
+        self.assertEqual(observed_during_distill["pattern_after_reenqueue"], "default")
+        self.assertEqual(res["item"]["status"], "ready")
+        self.assertEqual(res["item"]["pattern"], "default")
+        self.assertIsNotNone(res["skill"])
+
+    def test_missing_custom_pattern_marks_failed_without_blocking_queue_head(self) -> None:
+        pat_file = self.config.patterns_dir / "ephemeral_pat.md"
+        pat_file.write_text("# Ephemeral\nTemporary custom pattern.\n", encoding="utf-8")
+
+        item_a, _ = self.storage.upsert_item(
+            url="https://example.org/head-missing-pat",
+            title="Head Item Missing Pattern",
+            raw_text="Body A.",
+            status="queued",
+            pattern="ephemeral_pat",
+        )
+        item_b, _ = self.storage.upsert_item(
+            url="https://example.org/tail-valid-pat",
+            title="Tail Item Valid",
+            raw_text="Body B.",
+            status="queued",
+            pattern="default",
+        )
+        pat_file.unlink()
+
+        # With limit=1, missing pattern at queue head must fail cleanly and never block next limit=1 run
+        res1 = process_queue(self.storage, provider_name="mock", limit=1, auto_distill=False)
+        self.assertEqual(len(res1), 1)
+        failed_a = self.storage.get_item(item_a["id"])
+        assert failed_a is not None
+        self.assertEqual(failed_a["status"], "failed")
+        self.assertIn("ephemeral_pat", failed_a["last_error"])
+
+        res2 = process_queue(self.storage, provider_name="mock", limit=1, auto_distill=False)
+        self.assertEqual(len(res2), 1)
+        ready_b = self.storage.get_item(item_b["id"])
+        assert ready_b is not None
+        self.assertEqual(ready_b["status"], "ready")
+
+    def test_concurrent_multiprocess_legacy_migration_is_idempotent(self) -> None:
+        legacy_cfg = AppConfig(data_dir=self.tmp_path / "mp_legacy")
+        legacy_cfg.ensure_dirs()
+        conn = sqlite3.connect(str(legacy_cfg.db_path))
+        conn.executescript(
+            """
+            CREATE TABLE folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '📁',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                canonical_url TEXT NOT NULL UNIQUE,
+                platform TEXT NOT NULL DEFAULT 'web',
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                raw_text TEXT NOT NULL DEFAULT '',
+                transcript_path TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                audio_url TEXT NOT NULL DEFAULT '',
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+                folder_locked INTEGER NOT NULL DEFAULT 0,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                content_route TEXT NOT NULL DEFAULT 'standard',
+                structured_md TEXT NOT NULL DEFAULT '',
+                fact_check_md TEXT NOT NULL DEFAULT '',
+                deconstruct_md TEXT NOT NULL DEFAULT '',
+                deconstruct_status TEXT NOT NULL DEFAULT 'pending',
+                source_meta_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE VIRTUAL TABLE items_fts USING fts5(
+                title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md,
+                content='items', content_rowid='id', tokenize='unicode61'
+            );
+            CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+                INSERT INTO items_fts(rowid, title, author, summary, raw_text, structured_md, fact_check_md, deconstruct_md)
+                VALUES (new.id, new.title, new.author, new.summary, new.raw_text, new.structured_md, new.fact_check_md, new.deconstruct_md);
+            END;
+            CREATE TABLE skills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+                slug TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                markdown TEXT NOT NULL,
+                export_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO items (url, canonical_url, title, raw_text, status, source_meta_json, created_at, updated_at)
+            VALUES ('https://example.org/mp-old', 'https://example.org/mp-old', 'MP Legacy Item', 'mp_fts_marker text', 'pending', '{}', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        script = (
+            "import sys; "
+            "from pathlib import Path; "
+            "from favbrain.config import AppConfig; "
+            "from favbrain.storage import Storage; "
+            "st = Storage(AppConfig(data_dir=Path(sys.argv[1]))); "
+            "assert len(st.list_items()) == 1"
+        )
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(legacy_cfg.data_dir)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            for _ in range(8)
+        ]
+        outputs = [p.communicate(timeout=30) for p in procs]
+        for idx, (proc, (out, err)) in enumerate(zip(procs, outputs)):
+            self.assertEqual(proc.returncode, 0, f"Worker {idx} failed ({proc.returncode}): stdout={out!r} stderr={err!r}")
+
+        migrated = Storage(legacy_cfg)
+        items = migrated.list_items(query="mp_fts_marker")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["status"], "queued")
+        self.assertEqual(items[0]["pattern"], "default")
+        self.assertEqual(items[0]["processing_started_at"], "")
+
+    def test_unified_limit_validation_across_storage_http_mcp_cli(self) -> None:
+        # 1. Storage boundary rejection
+        for bad_limit in (0, -1, 201):
+            with self.assertRaises(ValueError):
+                self.storage.list_items(limit=bad_limit)
+            with self.assertRaises(ValueError):
+                self.storage.list_queue_items(limit=bad_limit)
+            with self.assertRaises(ValueError):
+                self.storage.get_queue_summary(limit=bad_limit)
+            with self.assertRaises(ValueError):
+                self.storage.list_skills(limit=bad_limit)
+
+        # 2. CLI rejects invalid --limit with exit code 2
+        ddir = str(self.config.data_dir)
+        for cmd in (
+            ["--data-dir", ddir, "queue", "--limit", "0"],
+            ["--data-dir", ddir, "process", "--limit", "0"],
+            ["--data-dir", ddir, "search", "SQLite", "--limit", "-1"],
+        ):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = cli_main(cmd)
+            self.assertEqual(rc, 2, f"Expected exit code 2 for {cmd}, got {rc}")
+
+        # 3. MCP rejects limit=0 and out-of-range limits with isError=True
+        mcp_reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_stashes", "arguments": {"query": "a", "limit": 0}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "process_queue", "arguments": {"limit": 0}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "process_queue", "arguments": {"limit": 999}}},
+        ]
+        mcp_in = io.BytesIO(("\n".join(json.dumps(r) for r in mcp_reqs) + "\n").encode("utf-8"))
+        mcp_out = io.BytesIO()
+        MCPServer(self.storage, provider_name="mock").serve_stdio(stdin=mcp_in, stdout=mcp_out)
+        mcp_resps = [json.loads(ln) for ln in mcp_out.getvalue().decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(mcp_resps), 3)
+        for resp in mcp_resps:
+            self.assertTrue(resp["result"]["isError"], f"Expected isError=True for {resp}")
+
+        # 4. HTTP GET and POST endpoints reject limit=0 / non-integer / negative with HTTP 400
+        server = create_server(self.storage, host="127.0.0.1", port=0, provider_name="mock")
+        port = server.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for ep in (
+                "/api/queue?limit=0",
+                "/api/queue?limit=abc",
+                "/api/items?limit=0",
+                "/api/items?limit=-5",
+                "/api/skills?limit=0",
+                "/api/search?q=test&limit=0",
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{base}{ep}")
+                self.assertEqual(ctx.exception.code, 400, f"Expected 400 for GET {ep}")
+                ctx.exception.close()
+
+            for ep, payload in (
+                ("/api/queue/process", {"limit": 0}),
+                ("/api/process", {"limit": -2}),
+                ("/api/queue/process", {"limit": "invalid"}),
+            ):
+                req = urllib.request.Request(
+                    f"{base}{ep}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req)
+                self.assertEqual(ctx.exception.code, 400, f"Expected 400 for POST {ep} {payload}")
+                ctx.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

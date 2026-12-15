@@ -13,7 +13,7 @@ from typing import Any, BinaryIO
 
 from favbrain import __version__
 from favbrain.ai_engine import process_item, process_queue, summarize_batch_results
-from favbrain.config import configure_utf8_stdio
+from favbrain.config import configure_utf8_stdio, validate_limit
 from favbrain.patterns import list_patterns
 from favbrain.storage import Storage
 
@@ -162,7 +162,10 @@ class MCPServer:
             query = str(args.get("query") or "").strip()
             platform = str(args.get("platform") or "").strip() or None
             folder = str(args.get("folder") or "").strip() or None
-            limit = max(1, min(int(args.get("limit") or 15), 50))
+            try:
+                limit = validate_limit(args.get("limit"), default=15, minimum=1, maximum=50)
+            except ValueError as exc:
+                return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
             items = self.storage.list_items(
                 query=query,
                 platform=platform,
@@ -248,7 +251,7 @@ class MCPServer:
                     }
                     return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
 
-                limit = max(1, min(int(args.get("limit") or 10), 50))
+                limit = validate_limit(args.get("limit"), default=10, minimum=1, maximum=50)
                 retry_failed = bool(args.get("retry_failed", False))
                 results = process_queue(
                     self.storage,
