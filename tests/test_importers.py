@@ -37,6 +37,15 @@ class TestImporters(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_platform_detection(self) -> None:
+        self.assertEqual(detect_platform("https://www.xiaohongshu.com/explore/abc123"), "xiaohongshu")
+        self.assertEqual(detect_platform("https://xiaohongshu.com/discovery/item/123"), "xiaohongshu")
+        self.assertEqual(detect_platform("http://xhslink.com/a/abc"), "xiaohongshu")
+        self.assertEqual(detect_platform("https://www.xhs.cn/note/1"), "xiaohongshu")
+        self.assertEqual(detect_platform("https://www.douyin.com/video/7400001"), "douyin")
+        self.assertEqual(detect_platform("https://v.douyin.com/iRNBxyz/"), "douyin")
+        self.assertEqual(detect_platform("https://www.iesdouyin.com/share/video/7400001"), "douyin")
+        self.assertEqual(detect_platform("https://fakexiaohongshu.com/a"), "web")
+        self.assertEqual(detect_platform("https://fakedouyin.com/b"), "web")
         self.assertEqual(detect_platform("https://youtu.be/abc123"), "youtube")
         self.assertEqual(detect_platform("https://www.bilibili.com/video/BV1xx"), "bilibili")
         self.assertEqual(detect_platform("https://www.xiaoyuzhoufm.com/episode/123"), "xiaoyuzhou")
@@ -132,7 +141,40 @@ class TestImporters(unittest.TestCase):
         self.assertEqual(res["added"], 1)
         items = self.storage.list_items()
         self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["platform"], "douyin")
         self.assertIn("douyin.com/video/7300001", items[0]["url"])
+
+    def test_social_login_wall_graceful_skeleton_without_crash(self) -> None:
+        from favbrain.security import SSRFError
+
+        with mock.patch("favbrain.ingest.validate_public_url"):
+            with mock.patch("favbrain.ingest.safe_fetch_bytes", side_effect=RuntimeError("HTTP Error 403: Forbidden")):
+                xhs_res = ingest_url(self.storage, "https://www.xiaohongshu.com/explore/67a1b2c3", fetch_network=True)
+
+        self.assertEqual(xhs_res["item"]["platform"], "xiaohongshu")
+        self.assertEqual(xhs_res["item"]["raw_text"], "")
+        self.assertIn("xiaohongshu-mcp", xhs_res["hint"])
+        self.assertIn("douyin-open-cli", xhs_res["hint"])
+        self.assertIn("WorkBuddy", xhs_res["hint"])
+
+        login_html = "<html><head><title>抖音-记录美好生活</title></head><body><p>请先登录验证</p></body></html>"
+        fake_fetch = mock.MagicMock(
+            final_url="https://www.douyin.com/video/7400001",
+            content_type="text/html",
+            body=login_html.encode("utf-8"),
+        )
+        with mock.patch("favbrain.ingest.validate_public_url"):
+            with mock.patch("favbrain.ingest.safe_fetch_bytes", return_value=fake_fetch):
+                dy_res = ingest_url(self.storage, "https://v.douyin.com/abc123/", fetch_network=True)
+
+        self.assertEqual(dy_res["item"]["platform"], "douyin")
+        self.assertEqual(dy_res["item"]["raw_text"], "")
+        self.assertIn("xiaohongshu-mcp", dy_res["hint"])
+
+        with mock.patch("favbrain.ingest.validate_public_url"):
+            with mock.patch("favbrain.ingest.safe_fetch_bytes", side_effect=SSRFError("private IP blocked")):
+                with self.assertRaises(SSRFError):
+                    ingest_url(self.storage, "https://www.xiaohongshu.com/explore/ssrf", fetch_network=True)
 
     def test_import_markdown_and_inbox(self) -> None:
         inbox = self.tmp_path / "inbox"

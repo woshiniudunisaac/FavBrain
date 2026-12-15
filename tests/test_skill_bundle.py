@@ -64,7 +64,7 @@ class TestSkillBundle(unittest.TestCase):
                 self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
 
     def test_version_and_ollama_provider_shorthand(self) -> None:
-        self.assertEqual(favbrain.__version__, "0.1.3")
+        self.assertEqual(favbrain.__version__, "0.1.4")
         self.assertIn(
             f'version = "{favbrain.__version__}"',
             PYPROJECT_TOML.read_text(encoding="utf-8"),
@@ -72,6 +72,21 @@ class TestSkillBundle(unittest.TestCase):
         provider = resolve_provider("ollama")
         self.assertIsInstance(provider, OpenAICompatibleProvider)
         self.assertEqual(provider.base_url, "http://localhost:11434/v1")
+
+    def test_bilingual_screenshots_and_readme_links(self) -> None:
+        cn_text = README_CN_MD.read_text(encoding="utf-8")
+        en_text = README_EN_MD.read_text(encoding="utf-8")
+        expected_assets = (
+            ("docs/assets/favbrain-workbench-zh.png", cn_text),
+            ("docs/assets/favbrain-skill-detail-zh.png", cn_text),
+            ("docs/assets/favbrain-workbench.png", en_text),
+            ("docs/assets/favbrain-skill-detail.png", en_text),
+        )
+        for rel_path, readme_text in expected_assets:
+            self.assertIn(rel_path, readme_text)
+            asset_file = REPO_ROOT / rel_path
+            self.assertTrue(asset_file.is_file(), f"Missing screenshot: {asset_file}")
+            self.assertLess(asset_file.stat().st_size, 500 * 1024, f"Screenshot too large: {asset_file}")
 
     def test_env_example_has_no_secret_placeholders(self) -> None:
         self.assertTrue(ENV_EXAMPLE.is_file(), f"Missing {ENV_EXAMPLE}")

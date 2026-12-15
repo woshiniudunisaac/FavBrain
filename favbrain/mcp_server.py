@@ -27,7 +27,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "Full-text search query"},
                 "platform": {
                     "type": "string",
-                    "description": "Optional platform filter: web, youtube, bilibili, podcast, github, x",
+                    "description": "Optional platform filter: xiaohongshu, douyin, bilibili, podcast, github, web, youtube, x",
                 },
                 "folder": {"type": "string", "description": "Optional folder slug filter"},
                 "limit": {"type": "integer", "description": "Max results (default 15, max 50)", "default": 15},

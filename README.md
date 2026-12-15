@@ -132,9 +132,11 @@ pip install -e .
 
 ```bash
 favbrain init --demo
+# Or seed Chinese synthetic demo stashes (Xiaohongshu / Douyin / GitHub):
+# favbrain init --demo --lang zh
 ```
 
-This creates `~/.favbrain/`, seeds 3 realistic stashes (an AI workflow guide, a 55-minute systems podcast, and a GitHub repository), runs the deterministic offline pipeline, and exports a standalone `SKILL.md`.
+This creates `~/.favbrain/`, seeds 3 realistic stashes (an AI workflow guide, a 55-minute systems podcast, and a GitHub repository), runs the deterministic offline pipeline, and exports a standalone `SKILL.md`. The Web UI supports automatic `EN / 中文` bilingual switching (with a top-right toggle and `?lang=zh|en`) plus native **Xiaohongshu** & **Douyin** filter tabs.
 
 ### 3. Launch the Local Web Workbench
 
