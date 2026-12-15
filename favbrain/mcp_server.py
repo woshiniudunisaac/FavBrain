@@ -12,7 +12,9 @@ import sys
 from typing import Any, BinaryIO
 
 from favbrain import __version__
+from favbrain.ai_engine import process_item, process_queue, summarize_batch_results
 from favbrain.config import configure_utf8_stdio
+from favbrain.patterns import list_patterns
 from favbrain.storage import Storage
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -72,14 +74,34 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "required": ["slug"],
         },
     },
+    {
+        "name": "list_patterns",
+        "description": "List all built-in and custom Fabric-style analysis patterns available locally.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "process_queue",
+        "description": "Process queued items (or a single item_id) with an optional Pattern and retry_failed option. Requires `favbrain mcp --allow-write`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "integer", "description": "Optional specific item ID to analyze"},
+                "pattern": {"type": "string", "description": "Optional pattern name (default, extract_wisdom, viral_teardown, fact_check, skill_distill, or custom)"},
+                "limit": {"type": "integer", "description": "Max queued items to process (default 10, max 50)", "default": 10},
+                "retry_failed": {"type": "boolean", "description": "Also retry failed/partial items", "default": False},
+                "provider": {"type": "string", "description": "Optional AI provider override"},
+            },
+        },
+    },
 ]
 
 
 class MCPServer:
-    """Read-only MCP JSON-RPC 2.0 request dispatcher."""
+    """MCP JSON-RPC 2.0 request dispatcher (read-only by default; --allow-write unlocks process_queue)."""
 
-    def __init__(self, storage: Storage) -> None:
+    def __init__(self, storage: Storage, *, provider_name: str | None = None) -> None:
         self.storage = storage
+        self.provider_name = provider_name
 
     def handle_request(self, req: Any) -> dict[str, Any] | None:
         if not isinstance(req, dict):
@@ -190,6 +212,61 @@ class MCPServer:
                     "content": [{"type": "text", "text": f"Skill '{slug}' not found."}],
                 }
             return {"content": [{"type": "text", "text": skill["markdown"]}]}
+
+        if name == "list_patterns":
+            patterns = [p.to_dict() for p in list_patterns(self.storage.config.patterns_dir)]
+            return {"content": [{"type": "text", "text": json.dumps({"patterns": patterns}, ensure_ascii=False, indent=2)}]}
+
+        if name == "process_queue":
+            if self.storage.read_only:
+                return {
+                    "isError": True,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "MCP server is running in read-only mode. Restart with `favbrain mcp --allow-write` to process the queue.",
+                        }
+                    ],
+                }
+            prov = str(args.get("provider") or "").strip() or self.provider_name
+            pattern = str(args.get("pattern") or "").strip() or None
+            try:
+                if args.get("item_id") is not None:
+                    res = process_item(
+                        self.storage,
+                        int(args["item_id"]),
+                        provider_name=prov,
+                        pattern=pattern,
+                    )
+                    payload = {
+                        "item": res["item"],
+                        "pattern": res["pattern"],
+                        "route": res["route"],
+                        "provider": res["provider"],
+                        "skill": res.get("skill"),
+                        "error": res.get("error"),
+                    }
+                    return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
+
+                limit = max(1, min(int(args.get("limit") or 10), 50))
+                retry_failed = bool(args.get("retry_failed", False))
+                results = process_queue(
+                    self.storage,
+                    provider_name=prov,
+                    limit=limit,
+                    retry_failed=retry_failed,
+                    pattern=pattern,
+                )
+                payload = {
+                    "summary": summarize_batch_results(results),
+                    "queue": self.storage.get_queue_summary()["counts"],
+                }
+                return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
+            except (KeyError, ValueError) as exc:
+                return {
+                    "isError": True,
+                    "content": [{"type": "text", "text": str(exc)}],
+                }
 
         return {
             "isError": True,

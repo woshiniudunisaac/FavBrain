@@ -83,10 +83,15 @@ class AppConfig:
     def skills_dir(self) -> Path:
         return self.data_dir / "skills"
 
+    @property
+    def patterns_dir(self) -> Path:
+        return self.data_dir / "patterns"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.transcripts_dir.mkdir(parents=True, exist_ok=True)
         self.skills_dir.mkdir(parents=True, exist_ok=True)
+        self.patterns_dir.mkdir(parents=True, exist_ok=True)
 
     @classmethod
     def from_env(cls, data_dir: str | Path | None = None) -> "AppConfig":

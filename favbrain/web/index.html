@@ -22,6 +22,8 @@
           placeholder="Paste article, video, podcast, or GitHub URL..."
           required
         />
+        <select id="add-pattern-select" class="pattern-select" aria-label="Analysis Pattern" title="Select Pattern"></select>
+        <button type="button" class="btn btn-secondary" id="queue-url-btn" title="Fast-capture into queue (no blocking)">+ Queue</button>
         <button type="submit" class="btn btn-primary" id="add-url-btn">+ Add</button>
       </form>
 
@@ -40,8 +42,12 @@
           <input type="checkbox" id="toggle-skill" />
           <span>⚡ Skill</span>
         </label>
-        <button type="button" class="btn btn-secondary" id="process-pending-btn" title="Run AI pipeline on pending items">
-          Process Pending
+        <span class="queue-pill hidden" id="queue-status-pill" title="Queue state summary"></span>
+        <button type="button" class="btn btn-secondary" id="process-pending-btn" title="Run AI pipeline on queued items">
+          Process Queue
+        </button>
+        <button type="button" class="btn btn-danger-soft hidden" id="retry-failed-btn" title="Retry failed and partial items in queue">
+          Retry Failed
         </button>
         <button type="button" class="btn btn-icon" id="theme-toggle-btn" title="Toggle light/dark theme">
           🌙
@@ -131,8 +137,9 @@
           <select id="modal-folder-select"></select>
         </label>
         <div class="modal-actions">
+          <select id="modal-pattern-select" class="pattern-select" aria-label="Pattern" title="Select Pattern"></select>
           <button type="button" class="btn btn-secondary" id="modal-read-btn">Mark Read</button>
-          <button type="button" class="btn btn-secondary" id="modal-process-btn">Run AI</button>
+          <button type="button" class="btn btn-secondary" id="modal-process-btn">Run Pattern</button>
           <button type="button" class="btn btn-primary" id="modal-distill-btn">⚡ Distill Skill</button>
           <a id="modal-open-url" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">Open Original ↗</a>
         </div>

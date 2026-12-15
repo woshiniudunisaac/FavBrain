@@ -11,6 +11,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from favbrain.ingest import hydrate_queued_item
+from favbrain.patterns import PatternSpec, load_pattern
 from favbrain.providers import LLMProvider, MockHeuristicProvider, resolve_provider
 from favbrain.storage import Storage, slugify
 from favbrain.transcribe import detect_local_asr_backend, transcribe_media_to_archive
@@ -312,6 +314,160 @@ def _mock_distill_skill_md(item: dict[str, Any], source_text: str) -> tuple[str,
     return slug, name, description, md
 
 
+def _first_summary_line(md: str, fallback: str = "") -> str:
+    for ln in md.splitlines():
+        clean = ln.strip()
+        if not clean or clean.startswith("#") or clean.startswith("```"):
+            continue
+        clean = clean.lstrip("-*• ").strip()
+        if clean:
+            return clean[:240]
+    return (fallback or "")[:240]
+
+
+def _mock_extract_wisdom_md(item: dict[str, Any], source_text: str) -> tuple[str, str]:
+    title = item.get("title") or "Untitled Stash"
+    sentences = _split_sentences(source_text)
+    lead = sentences[0] if sentences else f"Key distilled wisdom from {title}."
+    insights = sentences[:4] or [lead]
+    counter = [s for s in sentences if any(w in s.lower() for w in ("not ", "never ", "beat", "instead", "most ", "rather", "反", "不要", "其实"))][:3]
+    if not counter:
+        counter = [f"Prioritize durable local-first signal over passive bookmark hoarding in {title}."]
+    quotes = [f"> \"{s[:200]}\"" for s in sentences[:3]] or [f"> \"{lead[:200]}\""]
+    actions = [
+        f"- [ ] Turn `{title}` into one repeatable check or template this week.",
+        "- [ ] Archive supporting facts separately from author framing.",
+    ]
+    md = (
+        f"## Core Insights\n\n"
+        + "\n".join(f"- {s[:220]}" for s in insights)
+        + "\n\n## Counter-Intuitive Ideas\n\n"
+        + "\n".join(f"- {c[:220]}" for c in counter)
+        + "\n\n## Verbatim Quotes\n\n"
+        + "\n".join(quotes)
+        + "\n\n## Actionable Items\n\n"
+        + "\n".join(actions)
+        + "\n"
+    )
+    return lead[:240], md
+
+
+def _mock_viral_teardown_md(item: dict[str, Any], source_text: str) -> tuple[str, str]:
+    title = item.get("title") or "Untitled Stash"
+    sentences = _split_sentences(source_text)
+    hook = sentences[0] if sentences else title
+    beats = sentences[1:4] or [
+        "Set up a relatable friction point or common failure mode.",
+        "Deliver the concrete shift or mechanism with proof.",
+        "Close with an immediately executable checklist.",
+    ]
+    md = (
+        f"## Opening Hook Mechanics\n\n"
+        f"- **First-Line / 3-Second Hook**: {hook[:220]}\n"
+        f"- **Why It Stops Scroll**: Opens with clear tension or concrete contrast rather than warm-up fluff.\n\n"
+        f"## Pacing & Structure Rhythm\n\n"
+        + "\n".join(f"{idx}. **Beat {idx}**: {b[:200]}" for idx, b in enumerate(beats, start=1))
+        + "\n\n## Emotional Triggers\n\n"
+        f"- **Curiosity Gap + Relief**: Names the exact cost of inaction and offers a low-friction fix.\n"
+        f"- **Authority via Specificity**: Grounds claims in concrete steps, numbers, or artifacts.\n\n"
+        f"## Reusable Template\n\n"
+        f"1. `[Hook]` State the counter-intuitive failure mode or 10x leverage outcome in sentence 1.\n"
+        f"2. `[Proof]` Anchor with 1 concrete number, failure example, or benchmark.\n"
+        f"3. `[Steps]` Deliver 3 numbered actions the reader can copy in under 5 minutes.\n"
+    )
+    return hook[:240], md
+
+
+def _mock_fact_check_pattern_md(item: dict[str, Any], source_text: str) -> tuple[str, str]:
+    sentences = _split_sentences(source_text)
+    verifiable: list[str] = []
+    opinions: list[str] = []
+    promos: list[str] = []
+    for s in sentences[:25]:
+        low = s.lower()
+        if any(m in low for m in PROMO_MARKERS):
+            promos.append(s[:220])
+        elif re.search(r"\b\d+(?:\.\d+)?%|\b\d{4}\b|\$\d+|\b\d+\s*(?:ms|sec|min|hours|gb|mb|x)\b", low):
+            verifiable.append(s[:220])
+        elif any(m in low for m in OPINION_MARKERS):
+            opinions.append(s[:220])
+    if not verifiable and sentences:
+        verifiable.append(f"[Unverified claim] {sentences[0][:200]}")
+    if not opinions and len(sentences) > 1:
+        opinions.append(f"[Subjective framing] {sentences[1][:200]}")
+
+    verdict = "Caution — Promotional / Unverified Signals" if promos else "Clean — Separate Facts & Opinions Checked"
+    md = (
+        f"## Trust Verdict\n\n"
+        f"- **Verdict**: {verdict}\n"
+        f"- **Pattern**: `fact_check`\n\n"
+        f"## Verifiable Facts vs. Opinions\n\n"
+        + ("\n".join(f"- **Fact / Claim**: {v}" for v in verifiable[:4]) or "- No quantitative facts detected.")
+        + "\n"
+        + ("\n".join(f"- **Opinion / Inference**: {o}" for o in opinions[:4]) or "- No explicit opinion markers detected.")
+        + "\n\n## Reasoning Gaps & Biases\n\n"
+        f"- Check sample size, baseline comparisons, and survivorship bias behind headline claims.\n\n"
+        f"## Items Requiring Verification\n\n"
+        + ("\n".join(f"- [Unverified] {v}" for v in verifiable[:3]) or "- [Unverified] Primary source citation not included in snippet.")
+        + "\n\n## Promo / Hidden-Ad Signals\n\n"
+        + ("\n".join(f"- ⚠️ {p}" for p in promos) if promos else "- None detected in the captured text.")
+        + "\n"
+    )
+    return verdict, md
+
+
+def _mock_skill_distill_structured_md(item: dict[str, Any], source_text: str) -> tuple[str, str]:
+    title = item.get("title") or "Reusable Workflow"
+    sentences = _split_sentences(source_text)
+    lead = sentences[0] if sentences else f"Distill {title} into an executable Agent SKILL.md."
+    steps = sentences[:5] or [
+        "Validate inputs and constraints upfront.",
+        "Execute the core workflow step-by-step.",
+        "Verify concrete outputs before reporting completion.",
+    ]
+    md = (
+        f"## Skill Blueprint\n\n"
+        f"- **Target Skill**: `{slugify(title, fallback='distilled-skill')}`\n"
+        f"- **Purpose**: {lead[:220]}\n\n"
+        f"## Trigger Scenarios\n\n"
+        f"- When executing or auditing repeatable workflows for **{title}**.\n\n"
+        f"## Core Steps\n\n"
+        + "\n".join(f"{i}. {s[:220]}" for i, s in enumerate(steps, start=1))
+        + "\n\n## Guardrails\n\n"
+        f"- Verify outputs objectively; never skip edge-case checks.\n"
+    )
+    return lead[:240], md
+
+
+def _mock_custom_pattern_md(
+    item: dict[str, Any],
+    pattern_spec: PatternSpec,
+    source_text: str,
+) -> tuple[str, str]:
+    title = item.get("title") or "Untitled Stash"
+    sentences = _split_sentences(source_text)
+    lead = sentences[0] if sentences else f"Processed '{title}' with custom pattern '{pattern_spec.name}'."
+    directive_lines = [
+        ln.strip()
+        for ln in pattern_spec.system_prompt.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ][:3]
+    directive_summary = " ".join(directive_lines)[:240] or pattern_spec.description
+    bullets = sentences[:5] or [lead]
+    md = (
+        f"## Pattern: {pattern_spec.title}\n\n"
+        f"- **Pattern Name**: `{pattern_spec.name}` (`{pattern_spec.source}`)\n"
+        f"- **Item**: {title}\n\n"
+        f"## Pattern Directive Summary\n\n"
+        f"{directive_summary}\n\n"
+        f"## Extracted Output\n\n"
+        + "\n".join(f"- {b[:220]}" for b in bullets)
+        + "\n\n## Actionable Takeaways\n\n"
+        f"- Review extracted points against `{pattern_spec.name}` criteria before archiving.\n"
+    )
+    return lead[:240], md
+
+
 # --- Live LLM Helpers ---
 
 
@@ -402,6 +558,155 @@ def distill_skill(
     )
 
 
+def _build_llm_context(item: dict[str, Any], route: str, source_text: str) -> str:
+    return (
+        f"Title: {item.get('title')}\n"
+        f"Author: {item.get('author')}\n"
+        f"Platform: {item.get('platform')}\n"
+        f"Route: {route}\n"
+        f"Source: {_safe_source_ref(str(item.get('url') or ''))}\n\n"
+        f"Content:\n{source_text[:24000]}"
+    )
+
+
+def _run_pattern_pipeline(
+    item: dict[str, Any],
+    *,
+    llm: LLMProvider,
+    route: str,
+    source_text: str,
+    pattern_spec: PatternSpec,
+) -> tuple[str, str, str, str, str]:
+    """Execute either mock heuristics or live LLM calls according to the active PatternSpec.
+
+    Returns (summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status).
+    """
+    existing_fc = str(item.get("fact_check_md") or "")
+    existing_dec = str(item.get("deconstruct_md") or "")
+    existing_dec_status = str(item.get("deconstruct_status") or "pending")
+    is_mock = isinstance(llm, MockHeuristicProvider)
+
+    if pattern_spec.name == "default" and pattern_spec.source == "builtin":
+        if is_mock:
+            summary, structured_md = _mock_structured_md(item, route, source_text)
+            fact_check_md = _mock_fact_check_md(item, source_text)
+            deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
+            return summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status
+
+        context = _build_llm_context(item, route, source_text)
+        if route == "podcast_long":
+            struct_sys = (
+                "Produce verbatim-preserving podcast notes in Markdown with these exact H2 sections: "
+                "## Top Summary, ## Timestamped Highlights, ## Table of Contents, ## Verbatim Preserved Sections."
+            )
+        elif route == "repo":
+            struct_sys = (
+                "Produce engineering repository notes in Markdown with these exact H2 sections: "
+                "## README Digest, ## Quickstart, ## Engineering Highlights."
+            )
+        else:
+            struct_sys = (
+                "Produce concise structured notes in Markdown with these exact H2 sections: "
+                "## Executive Summary, ## Key Takeaways, ## Actionable Insights."
+            )
+        structured_md = llm.generate(struct_sys, context)
+        summary = _first_summary_line(structured_md, item.get("summary", ""))
+
+        fc_sys = (
+            "Audit the content for factual reliability and promotional bias. Output Markdown with H2 sections: "
+            "## Trust Summary, ## Verifiable Claims, ## Subjective Opinions, ## Promo / Hidden-Ad Signals."
+        )
+        fact_check_md = llm.generate(fc_sys, context)
+
+        if route in ("podcast_long", "repo"):
+            deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
+        else:
+            dec_sys = (
+                "Deconstruct the content's structure and hook mechanics. Output Markdown with H2 sections: "
+                "## Opening Hook Mechanics, ## Beat-by-Beat Structure Map, ## Reusable Takeaways."
+            )
+            deconstruct_status = "done"
+            deconstruct_md = llm.generate(dec_sys, context)
+        return summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status
+
+    if pattern_spec.name == "extract_wisdom" and pattern_spec.source == "builtin":
+        if is_mock:
+            summary, structured_md = _mock_extract_wisdom_md(item, source_text)
+            fact_check_md = existing_fc or _mock_fact_check_md(item, source_text)
+            if existing_dec:
+                deconstruct_status, deconstruct_md = existing_dec_status, existing_dec
+            else:
+                deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
+        else:
+            context = _build_llm_context(item, route, source_text)
+            structured_md = llm.generate(pattern_spec.system_prompt, context)
+            summary = _first_summary_line(structured_md, item.get("summary", ""))
+            fact_check_md = existing_fc
+            deconstruct_md = existing_dec
+            deconstruct_status = existing_dec_status if existing_dec else "skipped"
+        return summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status
+
+    if pattern_spec.name == "viral_teardown" and pattern_spec.source == "builtin":
+        if is_mock:
+            summary, teardown_md = _mock_viral_teardown_md(item, source_text)
+            fact_check_md = existing_fc or _mock_fact_check_md(item, source_text)
+        else:
+            context = _build_llm_context(item, route, source_text)
+            teardown_md = llm.generate(pattern_spec.system_prompt, context)
+            summary = _first_summary_line(teardown_md, item.get("summary", ""))
+            fact_check_md = existing_fc
+        return summary, teardown_md, fact_check_md, teardown_md, "done"
+
+    if pattern_spec.name == "fact_check" and pattern_spec.source == "builtin":
+        if is_mock:
+            summary, fc_md = _mock_fact_check_pattern_md(item, source_text)
+            if existing_dec:
+                deconstruct_status, deconstruct_md = existing_dec_status, existing_dec
+            else:
+                deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
+        else:
+            context = _build_llm_context(item, route, source_text)
+            fc_md = llm.generate(pattern_spec.system_prompt, context)
+            summary = _first_summary_line(fc_md, item.get("summary", ""))
+            deconstruct_md = existing_dec
+            deconstruct_status = existing_dec_status if existing_dec else "skipped"
+        return summary, fc_md, fc_md, deconstruct_md, deconstruct_status
+
+    if pattern_spec.name == "skill_distill" and pattern_spec.source == "builtin":
+        if is_mock:
+            summary, structured_md = _mock_skill_distill_structured_md(item, source_text)
+            fact_check_md = existing_fc or _mock_fact_check_md(item, source_text)
+            if existing_dec:
+                deconstruct_status, deconstruct_md = existing_dec_status, existing_dec
+            else:
+                deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
+        else:
+            context = _build_llm_context(item, route, source_text)
+            structured_md = llm.generate(pattern_spec.system_prompt, context)
+            summary = _first_summary_line(structured_md, item.get("summary", ""))
+            fact_check_md = existing_fc
+            deconstruct_md = existing_dec
+            deconstruct_status = existing_dec_status if existing_dec else "skipped"
+        return summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status
+
+    # Custom user-defined Markdown pattern (~/.favbrain/patterns/<name>.md)
+    if is_mock:
+        summary, structured_md = _mock_custom_pattern_md(item, pattern_spec, source_text)
+        fact_check_md = existing_fc or _mock_fact_check_md(item, source_text)
+        if existing_dec:
+            deconstruct_status, deconstruct_md = existing_dec_status, existing_dec
+        else:
+            deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
+    else:
+        context = _build_llm_context(item, route, source_text)
+        structured_md = llm.generate(pattern_spec.system_prompt, context)
+        summary = _first_summary_line(structured_md, item.get("summary", ""))
+        fact_check_md = existing_fc
+        deconstruct_md = existing_dec
+        deconstruct_status = existing_dec_status if existing_dec else "skipped"
+    return summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status
+
+
 def process_item(
     storage: Storage,
     item_id: int,
@@ -409,84 +714,99 @@ def process_item(
     provider: LLMProvider | None = None,
     provider_name: str | None = None,
     auto_distill: bool = True,
+    pattern: str | None = None,
+    from_queue: bool = False,
+    retry_failed: bool = False,
 ) -> dict[str, Any]:
-    """Run the 4-in-1 AI processing pipeline on a single item."""
+    """Run the modular Pattern + Queue AI processing pipeline on a single item."""
     item = storage.get_item(item_id, include_transcript=True)
     if not item:
         raise KeyError(f"Item {item_id} not found")
 
-    # Optional local Whisper fallback when audio_url is present without a transcript yet
-    if item.get("audio_url") and not item.get("transcript_path") and detect_local_asr_backend():
-        try:
-            transcribe_media_to_archive(
-                storage,
-                item_id,
-                title=item.get("title", ""),
-                audio_url=item["audio_url"],
-            )
-            item = storage.get_item(item_id, include_transcript=True) or item
-        except Exception:
-            pass
+    requested_pattern = (
+        pattern.strip()
+        if (pattern is not None and pattern.strip())
+        else str(item.get("pattern") or "default")
+    )
+    pattern_spec = load_pattern(requested_pattern, patterns_dir=storage.config.patterns_dir)
 
-    llm = provider or resolve_provider(provider_name)
-    route = classify_route(item)
-    source_text = _extract_source_text(storage, item)
-    folder_slug = suggest_folder_slug(item.get("title", ""), source_text, item.get("platform", "web"))
+    if from_queue:
+        allowed = (
+            ("queued", "pending", "failed", "error", "partial")
+            if retry_failed
+            else ("queued", "pending")
+        )
+        claimed = storage.claim_item_for_processing(
+            item_id,
+            allowed_statuses=allowed,
+            pattern=pattern_spec.name,
+        )
+        if claimed is None:
+            return {
+                "item": storage.get_item(item_id) or item,
+                "skipped": True,
+                "route": classify_route(item),
+                "provider": "none",
+                "pattern": pattern_spec.name,
+                "skill": None,
+                "error": None,
+            }
+    else:
+        claimed = storage.claim_item_for_processing(
+            item_id,
+            allow_any_status=True,
+            pattern=pattern_spec.name,
+        )
+        if claimed is None:
+            raise RuntimeError(f"Item {item_id} is already processing")
+
+    item = claimed
 
     try:
-        if isinstance(llm, MockHeuristicProvider):
-            summary, structured_md = _mock_structured_md(item, route, source_text)
-            fact_check_md = _mock_fact_check_md(item, source_text)
-            deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
-        else:
-            context = (
-                f"Title: {item.get('title')}\n"
-                f"Author: {item.get('author')}\n"
-                f"Platform: {item.get('platform')}\n"
-                f"Route: {route}\n"
-                f"Source: {_safe_source_ref(str(item.get('url') or ''))}\n\n"
-                f"Content:\n{source_text[:24000]}"
-            )
-            if route == "podcast_long":
-                struct_sys = (
-                    "Produce verbatim-preserving podcast notes in Markdown with these exact H2 sections: "
-                    "## Top Summary, ## Timestamped Highlights, ## Table of Contents, ## Verbatim Preserved Sections."
-                )
-            elif route == "repo":
-                struct_sys = (
-                    "Produce engineering repository notes in Markdown with these exact H2 sections: "
-                    "## README Digest, ## Quickstart, ## Engineering Highlights."
-                )
-            else:
-                struct_sys = (
-                    "Produce concise structured notes in Markdown with these exact H2 sections: "
-                    "## Executive Summary, ## Key Takeaways, ## Actionable Insights."
-                )
-            structured_md = llm.generate(struct_sys, context)
-            first_line = next((ln.strip("# -*") for ln in structured_md.splitlines() if ln.strip() and not ln.startswith("#")), "")
-            summary = first_line[:240] or item.get("summary", "")
+        item = hydrate_queued_item(storage, item)
 
-            fc_sys = (
-                "Audit the content for factual reliability and promotional bias. Output Markdown with H2 sections: "
-                "## Trust Summary, ## Verifiable Claims, ## Subjective Opinions, ## Promo / Hidden-Ad Signals."
-            )
-            fact_check_md = llm.generate(fc_sys, context)
-
-            if route in ("podcast_long", "repo"):
-                deconstruct_status, deconstruct_md = _mock_deconstruct_md(item, route, source_text)
-            else:
-                dec_sys = (
-                    "Deconstruct the content's structure and hook mechanics. Output Markdown with H2 sections: "
-                    "## Opening Hook Mechanics, ## Beat-by-Beat Structure Map, ## Reusable Takeaways."
+        # Optional local Whisper fallback when audio_url is present without a transcript yet
+        if item.get("audio_url") and not item.get("transcript_path") and detect_local_asr_backend():
+            try:
+                transcribe_media_to_archive(
+                    storage,
+                    item_id,
+                    title=item.get("title", ""),
+                    audio_url=item["audio_url"],
                 )
-                deconstruct_status = "done"
-                deconstruct_md = llm.generate(dec_sys, context)
+                item = storage.get_item(item_id, include_transcript=True) or item
+            except Exception:
+                pass
+
+        llm = provider or resolve_provider(provider_name)
+        route = classify_route(item)
+        source_text = _extract_source_text(storage, item)
+        folder_slug = suggest_folder_slug(item.get("title", ""), source_text, item.get("platform", "web"))
+
+        summary, structured_md, fact_check_md, deconstruct_md, deconstruct_status = _run_pattern_pipeline(
+            item,
+            llm=llm,
+            route=route,
+            source_text=source_text,
+            pattern_spec=pattern_spec,
+        )
     except Exception as exc:
-        storage.mark_item_status(item_id, status="error", error_message=str(exc))
+        storage.mark_item_status(
+            item_id,
+            status="failed",
+            error_message=str(exc),
+            pattern=pattern_spec.name,
+        )
         raise
 
-    will_distill = auto_distill and _is_auto_distill_eligible(item, route, source_text)
-    initial_status = "partial" if will_distill else "processed"
+    if pattern_spec.auto_distill_override is True:
+        will_distill = True
+    elif pattern_spec.auto_distill_override is False:
+        will_distill = False
+    else:
+        will_distill = auto_distill and _is_auto_distill_eligible(item, route, source_text)
+
+    initial_status = "partial" if will_distill else "ready"
 
     updated = storage.save_ai_results(
         item_id,
@@ -498,6 +818,7 @@ def process_item(
         deconstruct_status=deconstruct_status,
         suggested_folder_slug=folder_slug,
         status=initial_status,
+        pattern=pattern_spec.name,
     )
 
     skill = None
@@ -505,18 +826,71 @@ def process_item(
     if will_distill:
         try:
             skill = distill_skill(storage, item_id, provider=llm)
-            storage.mark_item_status(item_id, status="processed", error_message="")
+            storage.mark_item_status(
+                item_id,
+                status="ready",
+                error_message="",
+                pattern=pattern_spec.name,
+            )
         except Exception as exc:
             distill_error = str(exc)
-            storage.mark_item_status(item_id, status="partial", error_message=f"Skill distillation failed: {exc}")
+            storage.mark_item_status(
+                item_id,
+                status="partial",
+                error_message=f"Skill distillation failed: {exc}",
+                pattern=pattern_spec.name,
+            )
 
     return {
         "item": storage.get_item(item_id) or updated,
         "route": route,
         "provider": llm.name,
+        "pattern": pattern_spec.name,
         "skill": skill,
         "error": distill_error,
     }
+
+
+def process_queue(
+    storage: Storage,
+    *,
+    provider_name: str | None = None,
+    limit: int = 20,
+    retry_failed: bool = False,
+    pattern: str | None = None,
+    auto_distill: bool = True,
+) -> list[dict[str, Any]]:
+    """Process queued items (and optionally failed/partial items) serially without aborting on per-item errors."""
+    if pattern is not None and pattern.strip():
+        load_pattern(pattern, patterns_dir=storage.config.patterns_dir)
+    llm = resolve_provider(provider_name)
+    candidates = storage.list_queue_items(include_failed=retry_failed, limit=limit)
+    results: list[dict[str, Any]] = []
+    for item in candidates:
+        try:
+            res = process_item(
+                storage,
+                item["id"],
+                provider=llm,
+                auto_distill=auto_distill,
+                pattern=pattern,
+                from_queue=True,
+                retry_failed=retry_failed,
+            )
+            if not res.get("skipped"):
+                results.append(res)
+        except Exception as exc:
+            results.append(
+                {
+                    "item": storage.get_item(item["id"]) or {**item, "status": "failed"},
+                    "route": classify_route(item),
+                    "provider": llm.name,
+                    "pattern": pattern or item.get("pattern") or "default",
+                    "skill": None,
+                    "error": str(exc),
+                }
+            )
+    return results
 
 
 def process_pending(
@@ -525,25 +899,18 @@ def process_pending(
     provider_name: str | None = None,
     limit: int = 20,
     auto_distill: bool = True,
+    retry_failed: bool = False,
+    pattern: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Process pending items in batch, capturing per-item failures without aborting the batch."""
-    llm = resolve_provider(provider_name)
-    pending = storage.list_items(status="pending", limit=limit)
-    results: list[dict[str, Any]] = []
-    for item in pending:
-        try:
-            results.append(process_item(storage, item["id"], provider=llm, auto_distill=auto_distill))
-        except Exception as exc:
-            results.append(
-                {
-                    "item": storage.get_item(item["id"]) or {**item, "status": "error"},
-                    "route": classify_route(item),
-                    "provider": llm.name,
-                    "skill": None,
-                    "error": str(exc),
-                }
-            )
-    return results
+    """Backward-compatible alias for process_queue()."""
+    return process_queue(
+        storage,
+        provider_name=provider_name,
+        limit=limit,
+        retry_failed=retry_failed,
+        pattern=pattern,
+        auto_distill=auto_distill,
+    )
 
 
 def summarize_batch_results(results: list[dict[str, Any]]) -> dict[str, int]:
@@ -553,7 +920,7 @@ def summarize_batch_results(results: list[dict[str, Any]]) -> dict[str, int]:
     failed = 0
     for r in results:
         status = str((r.get("item") or {}).get("status") or "")
-        if status == "processed" and not r.get("error"):
+        if status in ("ready", "processed") and not r.get("error"):
             succeeded += 1
         elif status == "partial":
             partial += 1

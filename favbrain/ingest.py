@@ -349,11 +349,40 @@ def ingest_url(
     *,
     fetch_network: bool = True,
     title_override: str = "",
+    pattern: str | None = None,
+    enqueue: bool = False,
+    needs_fetch: bool | None = None,
 ) -> dict[str, Any]:
-    """Validate and ingest a single public URL into local SQLite storage."""
+    """Validate and ingest a single public URL into local SQLite storage.
+
+    When enqueue=True (Karakeep fast-capture mode), validates the URL for SSRF
+    and inserts it immediately with status='queued' without blocking on network I/O.
+    """
     validate_public_url(url)
     platform = detect_platform(url)
     canon = canonicalize_url(url)
+    clean_pattern = pattern.strip().lower() if pattern and pattern.strip() else None
+
+    if enqueue:
+        should_fetch_later = fetch_network if needs_fetch is None else bool(needs_fetch)
+        queue_meta: dict[str, Any] = {
+            "ingest_method": "queue",
+            "needs_fetch": should_fetch_later,
+        }
+        if title_override:
+            queue_meta["title_override"] = title_override
+        item, created = storage.upsert_item(
+            url=url,
+            canonical_url=canon,
+            platform=platform,
+            title=title_override or url,
+            source_meta=queue_meta,
+            status="queued",
+            pattern=clean_pattern,
+            reset_status=True,
+        )
+        return {"item": item, "created": created, "transcription": None, "queued": True}
+
     extracted: dict[str, Any] = {
         "title": title_override or url,
         "author": "",
@@ -420,6 +449,7 @@ def ingest_url(
         audio_url=extracted.get("audio_url") or "",
         duration_sec=int(extracted.get("duration_sec") or 0),
         source_meta=meta,
+        pattern=clean_pattern,
     )
 
     transcription: dict[str, Any] | None = None
@@ -443,7 +473,35 @@ def ingest_url(
         except Exception as exc:
             transcription = {"ok": False, "method": "error", "message": str(exc)}
 
-    return {"item": item, "created": created, "transcription": transcription}
+    return {"item": item, "created": created, "transcription": transcription, "queued": False}
+
+
+def hydrate_queued_item(storage: Storage, item: dict[str, Any]) -> dict[str, Any]:
+    """Fetch deferred web/media content for fast-captured queued items before AI processing."""
+    try:
+        meta = json.loads(item.get("source_meta_json") or "{}")
+        if not isinstance(meta, dict):
+            meta = {}
+    except json.JSONDecodeError:
+        meta = {}
+
+    raw_url = str(item.get("url") or "").strip()
+    if (
+        meta.get("needs_fetch")
+        and not item.get("raw_text")
+        and not item.get("transcript_path")
+        and raw_url.startswith(("http://", "https://"))
+    ):
+        ingest_url(
+            storage,
+            raw_url,
+            fetch_network=True,
+            title_override=str(meta.get("title_override") or ""),
+            pattern=str(item.get("pattern") or "default"),
+            enqueue=False,
+        )
+        return storage.get_item(item["id"], include_transcript=True) or item
+    return item
 
 
 # --- Official CLI & Offline Importers ---

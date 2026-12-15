@@ -14,7 +14,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,20 @@ from favbrain.config import AppConfig, DEFAULT_FOLDERS, MAX_TRANSCRIPT_BYTES
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 README_SECTION_MARKER = "\n\n## README\n\n"
+LEGACY_STATUS_MAP: dict[str, str] = {
+    "pending": "queued",
+    "processed": "ready",
+    "error": "failed",
+}
+VALID_QUEUE_STATUSES: frozenset[str] = frozenset({"queued", "processing", "ready", "partial", "failed"})
+
+
+def normalize_item_status(status: str | None) -> str:
+    """Normalize legacy or current item status names into the Karakeep queue state machine."""
+    clean = (status or "queued").strip().lower()
+    if not clean:
+        return "queued"
+    return LEGACY_STATUS_MAP.get(clean, clean)
 
 
 def utc_now() -> str:
@@ -75,7 +89,9 @@ CREATE TABLE IF NOT EXISTS items (
     folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
     folder_locked INTEGER NOT NULL DEFAULT 0,
     is_read INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'pending',
+    status TEXT NOT NULL DEFAULT 'queued',
+    pattern TEXT NOT NULL DEFAULT 'default',
+    last_error TEXT NOT NULL DEFAULT '',
     content_route TEXT NOT NULL DEFAULT 'standard',
     structured_md TEXT NOT NULL DEFAULT '',
     fact_check_md TEXT NOT NULL DEFAULT '',
@@ -190,6 +206,7 @@ class Storage:
         now = utc_now()
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._migrate_db(conn)
             for slug, name, icon in DEFAULT_FOLDERS:
                 conn.execute(
                     """
@@ -198,6 +215,37 @@ class Storage:
                     """,
                     (slug, name, icon, now),
                 )
+
+    def _migrate_db(self, conn: sqlite3.Connection) -> None:
+        """Idempotently upgrade legacy v0.1.x databases without losing data."""
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()}
+        if "pattern" not in cols:
+            conn.execute("ALTER TABLE items ADD COLUMN pattern TEXT NOT NULL DEFAULT 'default'")
+        if "last_error" not in cols:
+            conn.execute("ALTER TABLE items ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
+            rows = conn.execute(
+                "SELECT id, source_meta_json FROM items WHERE source_meta_json LIKE '%last_error%'"
+            ).fetchall()
+            for r in rows:
+                try:
+                    meta = json.loads(r["source_meta_json"] or "{}")
+                except json.JSONDecodeError:
+                    meta = {}
+                if isinstance(meta, dict) and meta.get("last_error"):
+                    conn.execute(
+                        "UPDATE items SET last_error = ? WHERE id = ?",
+                        (str(meta["last_error"]), r["id"]),
+                    )
+
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_items_pattern ON items(pattern)")
+        conn.execute("UPDATE items SET status = 'queued' WHERE status = 'pending'")
+        conn.execute("UPDATE items SET status = 'ready' WHERE status = 'processed'")
+        conn.execute("UPDATE items SET status = 'failed' WHERE status = 'error'")
+        conn.execute("UPDATE items SET pattern = 'default' WHERE pattern IS NULL OR pattern = ''")
+
+    @staticmethod
+    def _items_columns(conn: sqlite3.Connection) -> set[str]:
+        return {str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()}
 
     # --- Folders ---
 
@@ -266,6 +314,9 @@ class Storage:
         folder_slug: str | None = None,
         source_meta: dict[str, Any] | None = None,
         replace_raw_text: bool = False,
+        status: str = "queued",
+        pattern: str | None = None,
+        reset_status: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         """Atomically insert or update an item by canonical_url. Returns (item_dict, created_bool)."""
         canon = (canonical_url or url).strip()
@@ -278,6 +329,9 @@ class Storage:
         clean_cover = cover_url.strip()
         clean_audio = audio_url.strip()
         clean_dur = max(0, int(duration_sec or 0))
+        norm_status = normalize_item_status(status)
+        has_pattern = 1 if (pattern is not None and pattern.strip()) else 0
+        clean_pattern = pattern.strip().lower() if has_pattern else "default"
         has_meta = 1 if source_meta else 0
         meta_json = json.dumps(source_meta or {}, ensure_ascii=False)
         folder = self.get_folder_by_slug(folder_slug or "inbox-misc")
@@ -323,8 +377,8 @@ class Storage:
                         INSERT INTO items (
                             url, canonical_url, platform, title, author, summary, raw_text,
                             cover_url, audio_url, duration_sec, folder_id, folder_locked,
-                            is_read, status, source_meta_json, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'pending', ?, ?, ?)
+                            is_read, status, pattern, last_error, source_meta_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '', ?, ?, ?)
                         ON CONFLICT(canonical_url) DO UPDATE SET
                             title = CASE WHEN excluded.title != '' THEN excluded.title ELSE items.title END,
                             author = CASE WHEN excluded.author != '' THEN excluded.author ELSE items.author END,
@@ -337,6 +391,9 @@ class Storage:
                             cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE items.cover_url END,
                             audio_url = CASE WHEN excluded.audio_url != '' THEN excluded.audio_url ELSE items.audio_url END,
                             duration_sec = MAX(excluded.duration_sec, items.duration_sec),
+                            pattern = CASE WHEN ? = 1 THEN excluded.pattern ELSE items.pattern END,
+                            status = CASE WHEN ? = 1 THEN excluded.status ELSE items.status END,
+                            last_error = CASE WHEN ? = 1 THEN '' ELSE items.last_error END,
                             source_meta_json = CASE WHEN ? = 1 THEN excluded.source_meta_json ELSE items.source_meta_json END,
                             updated_at = excluded.updated_at
                         RETURNING *
@@ -353,10 +410,15 @@ class Storage:
                             clean_audio,
                             clean_dur,
                             default_folder_id,
+                            norm_status,
+                            clean_pattern,
                             effective_meta_json,
                             now,
                             now,
                             1 if effective_replace else 0,
+                            has_pattern,
+                            1 if reset_status else 0,
+                            1 if reset_status else 0,
                             has_meta,
                         ),
                     ).fetchone()
@@ -370,25 +432,33 @@ class Storage:
         raise RuntimeError("Failed to upsert item after retries")
 
     def get_item(self, item_id: int, include_transcript: bool = False) -> dict[str, Any] | None:
-        query = """
-        SELECT
-            i.*,
-            f.slug AS folder_slug,
-            f.name AS folder_name,
-            f.icon AS folder_icon,
-            s.slug AS skill_slug,
-            s.name AS skill_name,
-            s.export_path AS skill_export_path
-        FROM items i
-        LEFT JOIN folders f ON f.id = i.folder_id
-        LEFT JOIN skills s ON s.item_id = i.id
-        WHERE i.id = ?
-        """
         with self.connect() as conn:
+            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
+            extra_cols = ""
+            if "pattern" not in cols:
+                extra_cols += ", 'default' AS pattern"
+            if "last_error" not in cols:
+                extra_cols += ", '' AS last_error"
+            query = f"""
+            SELECT
+                i.*{extra_cols},
+                f.slug AS folder_slug,
+                f.name AS folder_name,
+                f.icon AS folder_icon,
+                s.slug AS skill_slug,
+                s.name AS skill_name,
+                s.export_path AS skill_export_path
+            FROM items i
+            LEFT JOIN folders f ON f.id = i.folder_id
+            LEFT JOIN skills s ON s.item_id = i.id
+            WHERE i.id = ?
+            """
             row = conn.execute(query, (item_id,)).fetchone()
         if not row:
             return None
         data = dict(row)
+        data["pattern"] = data.get("pattern") or "default"
+        data["last_error"] = data.get("last_error") or ""
         data["has_skill"] = bool(data.get("skill_slug"))
         if include_transcript and data.get("transcript_path"):
             try:
@@ -443,8 +513,16 @@ class Storage:
         if has_skill:
             conditions.append("s.id IS NOT NULL")
         if status:
-            conditions.append("i.status = ?")
-            params.append(status)
+            norm = normalize_item_status(status)
+            if norm == "queued":
+                conditions.append("i.status IN ('queued', 'pending')")
+            elif norm == "ready":
+                conditions.append("i.status IN ('ready', 'processed')")
+            elif norm == "failed":
+                conditions.append("i.status IN ('failed', 'error')")
+            else:
+                conditions.append("i.status = ?")
+                params.append(norm)
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         return joins, where_sql, params
@@ -497,28 +575,34 @@ class Storage:
             status=status,
             query=query,
         )
-        sql = f"""
-        SELECT
-            i.id, i.url, i.canonical_url, i.platform, i.title, i.author, i.summary,
-            i.cover_url, i.audio_url, i.duration_sec, i.folder_id, i.folder_locked,
-            i.is_read, i.status, i.content_route, i.deconstruct_status,
-            i.created_at, i.updated_at,
-            (i.structured_md != '') AS has_structured,
-            (i.fact_check_md != '') AS has_fact_check,
-            f.slug AS folder_slug, f.name AS folder_name, f.icon AS folder_icon,
-            s.slug AS skill_slug, s.name AS skill_name
-        FROM items i
-        {' '.join(joins)}
-        {where_sql}
-        ORDER BY i.updated_at DESC, i.id DESC
-        LIMIT ? OFFSET ?
-        """
-        params.extend([limit, offset])
         with self.connect() as conn:
+            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
+            pattern_expr = "i.pattern" if "pattern" in cols else "'default' AS pattern"
+            error_expr = "i.last_error" if "last_error" in cols else "'' AS last_error"
+            sql = f"""
+            SELECT
+                i.id, i.url, i.canonical_url, i.platform, i.title, i.author, i.summary,
+                i.cover_url, i.audio_url, i.duration_sec, i.folder_id, i.folder_locked,
+                i.is_read, i.status, {pattern_expr}, {error_expr},
+                i.content_route, i.deconstruct_status,
+                i.created_at, i.updated_at,
+                (i.structured_md != '') AS has_structured,
+                (i.fact_check_md != '') AS has_fact_check,
+                f.slug AS folder_slug, f.name AS folder_name, f.icon AS folder_icon,
+                s.slug AS skill_slug, s.name AS skill_name
+            FROM items i
+            {' '.join(joins)}
+            {where_sql}
+            ORDER BY i.updated_at DESC, i.id DESC
+            LIMIT ? OFFSET ?
+            """
+            params.extend([limit, offset])
             rows = conn.execute(sql, params).fetchall()
         results: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
+            d["pattern"] = d.get("pattern") or "default"
+            d["last_error"] = d.get("last_error") or ""
             d["has_skill"] = bool(d.get("skill_slug"))
             d["has_structured"] = bool(d.get("has_structured"))
             d["has_fact_check"] = bool(d.get("has_fact_check"))
@@ -565,14 +649,17 @@ class Storage:
         deconstruct_md: str,
         deconstruct_status: str,
         suggested_folder_slug: str | None = None,
-        status: str = "processed",
+        status: str = "ready",
+        pattern: str | None = None,
         error_message: str | None = None,
     ) -> dict[str, Any] | None:
         """Persist AI pipeline output while strictly respecting folder_locked=1."""
         now = utc_now()
+        norm_status = normalize_item_status(status)
+        err_text = str(error_message or "").strip()
         with self.connect() as conn:
             current = conn.execute(
-                "SELECT folder_id, folder_locked, source_meta_json FROM items WHERE id = ?",
+                "SELECT folder_id, folder_locked, pattern, source_meta_json FROM items WHERE id = ?",
                 (item_id,),
             ).fetchone()
             if not current:
@@ -593,10 +680,12 @@ class Storage:
                     meta = {}
             except json.JSONDecodeError:
                 meta = {}
-            if error_message:
-                meta["last_error"] = error_message
+            if err_text:
+                meta["last_error"] = err_text
             else:
                 meta.pop("last_error", None)
+
+            next_pattern = (pattern.strip().lower() if pattern and pattern.strip() else (current["pattern"] or "default"))
 
             conn.execute(
                 """
@@ -609,6 +698,8 @@ class Storage:
                     deconstruct_status = ?,
                     folder_id = ?,
                     status = ?,
+                    pattern = ?,
+                    last_error = ?,
                     source_meta_json = ?,
                     updated_at = ?
                 WHERE id = ?
@@ -621,7 +712,9 @@ class Storage:
                     deconstruct_md,
                     deconstruct_status,
                     new_folder_id,
-                    status,
+                    norm_status,
+                    next_pattern,
+                    err_text,
                     json.dumps(meta, ensure_ascii=False),
                     now,
                     item_id,
@@ -629,11 +722,23 @@ class Storage:
             )
         return self.get_item(item_id)
 
-    def mark_item_status(self, item_id: int, *, status: str, error_message: str = "") -> dict[str, Any] | None:
-        """Update item processing status and optionally record an error in source_meta_json."""
+    def mark_item_status(
+        self,
+        item_id: int,
+        *,
+        status: str,
+        error_message: str = "",
+        pattern: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update item processing status, last_error, optional pattern, and metadata."""
         now = utc_now()
+        norm_status = normalize_item_status(status)
+        err_text = str(error_message or "").strip()
         with self.connect() as conn:
-            current = conn.execute("SELECT source_meta_json FROM items WHERE id = ?", (item_id,)).fetchone()
+            current = conn.execute(
+                "SELECT pattern, source_meta_json FROM items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
             if not current:
                 return None
             try:
@@ -642,15 +747,171 @@ class Storage:
                     meta = {}
             except json.JSONDecodeError:
                 meta = {}
-            if error_message:
-                meta["last_error"] = error_message
+            if err_text:
+                meta["last_error"] = err_text
             else:
                 meta.pop("last_error", None)
+            next_pattern = (pattern.strip().lower() if pattern and pattern.strip() else (current["pattern"] or "default"))
             conn.execute(
-                "UPDATE items SET status = ?, source_meta_json = ?, updated_at = ? WHERE id = ?",
-                (status, json.dumps(meta, ensure_ascii=False), now, item_id),
+                """
+                UPDATE items
+                SET status = ?, pattern = ?, last_error = ?, source_meta_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (norm_status, next_pattern, err_text, json.dumps(meta, ensure_ascii=False), now, item_id),
             )
         return self.get_item(item_id)
+
+    def claim_item_for_processing(
+        self,
+        item_id: int,
+        *,
+        allowed_statuses: Sequence[str] | None = None,
+        allow_any_status: bool = False,
+        pattern: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically claim an item by transitioning its status to 'processing'."""
+        allowed = tuple(allowed_statuses or ("queued", "pending"))
+        for attempt in range(6):
+            now = utc_now()
+            try:
+                with self.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        "SELECT id, status, pattern, source_meta_json FROM items WHERE id = ?",
+                        (item_id,),
+                    ).fetchone()
+                    if not row:
+                        return None
+                    cur_status = str(row["status"] or "")
+                    if allow_any_status:
+                        if cur_status == "processing":
+                            return None
+                    else:
+                        if cur_status not in allowed:
+                            return None
+
+                    try:
+                        meta = json.loads(row["source_meta_json"] or "{}")
+                        if not isinstance(meta, dict):
+                            meta = {}
+                    except json.JSONDecodeError:
+                        meta = {}
+                    meta.pop("last_error", None)
+                    next_pattern = (
+                        pattern.strip().lower()
+                        if pattern and pattern.strip()
+                        else (row["pattern"] or "default")
+                    )
+
+                    if allow_any_status:
+                        cur = conn.execute(
+                            """
+                            UPDATE items
+                            SET status = 'processing', pattern = ?, last_error = '', source_meta_json = ?, updated_at = ?
+                            WHERE id = ? AND status != 'processing'
+                            """,
+                            (next_pattern, json.dumps(meta, ensure_ascii=False), now, item_id),
+                        )
+                    else:
+                        placeholders = ", ".join("?" for _ in allowed)
+                        cur = conn.execute(
+                            f"""
+                            UPDATE items
+                            SET status = 'processing', pattern = ?, last_error = '', source_meta_json = ?, updated_at = ?
+                            WHERE id = ? AND status IN ({placeholders})
+                            """,
+                            (next_pattern, json.dumps(meta, ensure_ascii=False), now, item_id, *allowed),
+                        )
+                    if cur.rowcount == 0:
+                        return None
+                return self.get_item(item_id, include_transcript=True)
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 5:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError("Failed to claim item for processing after retries")
+
+    def list_queue_items(self, *, include_failed: bool = False, limit: int = 20) -> list[dict[str, Any]]:
+        """List queued (and optionally failed/partial) items in FIFO order for batch processing."""
+        limit = max(1, min(int(limit), 200))
+        statuses = ("queued", "pending", "failed", "error", "partial") if include_failed else ("queued", "pending")
+        placeholders = ", ".join("?" for _ in statuses)
+        with self.connect() as conn:
+            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
+            pattern_expr = "i.pattern" if "pattern" in cols else "'default' AS pattern"
+            error_expr = "i.last_error" if "last_error" in cols else "'' AS last_error"
+            rows = conn.execute(
+                f"""
+                SELECT
+                    i.id, i.url, i.canonical_url, i.platform, i.title, i.author, i.summary,
+                    i.status, {pattern_expr}, {error_expr}, i.content_route, i.created_at, i.updated_at
+                FROM items i
+                WHERE i.status IN ({placeholders})
+                ORDER BY i.created_at ASC, i.id ASC
+                LIMIT ?
+                """,
+                (*statuses, limit),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["pattern"] = d.get("pattern") or "default"
+            d["last_error"] = d.get("last_error") or ""
+            out.append(d)
+        return out
+
+    def get_queue_summary(self, *, limit: int = 50) -> dict[str, Any]:
+        """Return queue counts across states plus lists of queued, processing, and failed items."""
+        limit = max(1, min(int(limit), 200))
+        counts = {"queued": 0, "processing": 0, "ready": 0, "partial": 0, "failed": 0, "total": 0}
+        with self.connect() as conn:
+            cols = self._items_columns(conn) if self.read_only else {"pattern", "last_error"}
+            pattern_expr = "pattern" if "pattern" in cols else "'default' AS pattern"
+            error_expr = "last_error" if "last_error" in cols else "'' AS last_error"
+            grouped = conn.execute("SELECT status, COUNT(*) AS cnt FROM items GROUP BY status").fetchall()
+            for r in grouped:
+                norm = normalize_item_status(r["status"])
+                cnt = int(r["cnt"])
+                counts["total"] += cnt
+                if norm in counts:
+                    counts[norm] += cnt
+
+            def _fetch_group(statuses: tuple[str, ...]) -> list[dict[str, Any]]:
+                ph = ", ".join("?" for _ in statuses)
+                rows = conn.execute(
+                    f"""
+                    SELECT id, url, platform, title, status, {pattern_expr}, {error_expr}, created_at, updated_at
+                    FROM items
+                    WHERE status IN ({ph})
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (*statuses, limit),
+                ).fetchall()
+                res: list[dict[str, Any]] = []
+                for row in rows:
+                    d = dict(row)
+                    d["status"] = normalize_item_status(d.get("status"))
+                    d["pattern"] = d.get("pattern") or "default"
+                    d["last_error"] = d.get("last_error") or ""
+                    res.append(d)
+                return res
+
+            queued_items = _fetch_group(("queued", "pending"))
+            processing_items = _fetch_group(("processing",))
+            failed_items = _fetch_group(("failed", "error"))
+            partial_items = _fetch_group(("partial",))
+
+        return {
+            "counts": counts,
+            "queued_items": queued_items,
+            "processing_items": processing_items,
+            "failed_items": failed_items,
+            "partial_items": partial_items,
+        }
 
     def delete_item(self, item_id: int) -> bool:
         with self.connect() as conn:
@@ -938,10 +1199,17 @@ class Storage:
             return int(cur.lastrowid)
 
     def get_overview(self) -> dict[str, Any]:
+        counts = {"queued": 0, "processing": 0, "ready": 0, "partial": 0, "failed": 0, "total": 0}
         with self.connect() as conn:
             total_items = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
             unread_items = conn.execute("SELECT COUNT(*) FROM items WHERE is_read = 0").fetchone()[0]
-            pending_items = conn.execute("SELECT COUNT(*) FROM items WHERE status = 'pending'").fetchone()[0]
+            status_rows = conn.execute("SELECT status, COUNT(*) AS cnt FROM items GROUP BY status").fetchall()
+            for r in status_rows:
+                norm = normalize_item_status(r["status"])
+                cnt = int(r["cnt"])
+                counts["total"] += cnt
+                if norm in counts:
+                    counts[norm] += cnt
             total_skills = conn.execute("SELECT COUNT(*) FROM skills").fetchone()[0]
             platform_rows = conn.execute(
                 "SELECT platform, COUNT(*) AS cnt FROM items GROUP BY platform"
@@ -951,7 +1219,13 @@ class Storage:
         return {
             "total_items": total_items,
             "unread_items": unread_items,
-            "pending_items": pending_items,
+            "pending_items": counts["queued"],
+            "queued_items": counts["queued"],
+            "processing_items": counts["processing"],
+            "ready_items": counts["ready"],
+            "partial_items": counts["partial"],
+            "failed_items": counts["failed"],
+            "queue": counts,
             "total_skills": total_skills,
             "platforms": platforms,
             "folders": self.list_folders(),

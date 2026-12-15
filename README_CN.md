@@ -108,8 +108,8 @@
 
 1. **合规多源导入**：支持公开 URL（内置严格 SSRF 防护）、Chrome/Safari/Edge 书签 HTML、X 离线书签 JSON（完整保留 `note_tweet` 长文、`quoted_tweet` 与 X Article）、官方 `gh` CLI（`gh api user/starred`）、官方 `douyin-open-cli` JSON 与 Markdown 收件箱。
 2. **本地零 Token 转写**：字幕优先（0 MB 下载）；无字幕长音频采用 5 分钟切片防 OOM 策略调用本地 `mlx-whisper` / `faster-whisper`，`finally` 保证临时音视频 `0 MB` 残留，转写稿原子压缩归档为 `.md.gz`。
-3. **四合一 AI 处理流水线（BYOK）**：按内容类型智能路由（长播客 `podcast_long` 原文保留 + 时间轴摘要、GitHub `repo` 工程拆解、文章/短视频结构拆解），同时产出 **事实核查与隐形广告检测**、**爆款/结构拆解**，以及 **一键蒸馏独立 `SKILL.md`**（兼容 Cursor / Claude Code / Codex / OpenClaw）。
-4. **三位一体访问**：现代本地 **Web 工作台**（`127.0.0.1:8765`）、AI 原生 **CLI**、以及只读 **MCP Server**。
+3. **模块化 Pattern + 异步队列流水线（借鉴 Fabric & Karakeep）**：支持 `--queue` 毫秒级秒收进队（`queued -> processing -> ready / failed` 原子状态机 + 失败重试），并按可插拔 **Pattern**（`default`、`extract_wisdom`、`viral_teardown`、`fact_check`、`skill_distill` 及自定义 `~/.favbrain/patterns/<name>.md`）拆解并 **一键蒸馏独立 `SKILL.md`**（兼容 Cursor / Claude Code / Codex / OpenClaw）。
+4. **三位一体访问**：现代本地 **Web 工作台**（`127.0.0.1:8765`）、AI 原生 **CLI**、以及默认只读 **MCP Server**。
 
 ---
 
@@ -117,17 +117,54 @@
 
 ```mermaid
 flowchart LR
-    A["公开 URL 与离线导出\n(网页/YouTube/B站/播客/\nGitHub gh CLI/X JSON/书签HTML)"] --> B["favbrain.ingest\n(SSRF 防护 + 合规解析器)"]
+    A["公开 URL 与离线导出\n(网页/YouTube/B站/播客/\nGitHub gh CLI/X JSON/书签HTML)"] --> B["favbrain.ingest\n(SSRF 防护 + --queue 秒收入队)"]
     B --> C["favbrain.transcribe\n(字幕优先 + 5分钟切片 Whisper\n-> 原子 .md.gz <= 4 MiB)"]
-    B --> D[("SQLite WAL + FTS5\n~/.favbrain/favbrain.sqlite3")]
+    B --> D[("SQLite WAL + FTS5\n队列: queued->processing->ready|failed\n~/.favbrain/favbrain.sqlite3")]
     C --> D
-    D --> E["favbrain.ai_engine (BYOK)\n1. 智能归类 (严格尊重 folder_locked=1)\n2. 事实核查与隐形广告识别\n3. 开头钩子与结构拆解\n4. SKILL.md 技能蒸馏"]
+    P["favbrain.patterns\n(内置 5 Pattern + ~/.favbrain/patterns/*.md)"] --> E["favbrain.ai_engine (BYOK)\n1. 智能归类 (严格尊重 folder_locked=1)\n2. Pattern 拆解 / 事实核查 / 钩子拆解\n3. SKILL.md 技能蒸馏"]
+    D --> E
     E --> D
     E --> F["导出标准 Agent Skills\n~/.favbrain/skills/<slug>/SKILL.md"]
     D --> G["本地 Web 工作台\nhttp://127.0.0.1:8765"]
-    D --> H["CLI 命令行\nfavbrain search / distill"]
-    D --> I["只读 MCP Server\nJSON-RPC 2.0 over stdio"]
+    D --> H["CLI 命令行\nfavbrain add --queue / analyze / process"]
+    D --> I["MCP Server\nJSON-RPC 2.0 over stdio"]
 ```
+
+---
+
+## 模块化 Pattern 管道与秒收队列（Fabric + Karakeep 架构升级）
+
+### 1. 借鉴 Fabric：可插拔 Pattern 拆解管道
+既可使用内置 5 套高频 Pattern，也可直接把任意 Markdown 提示词放进 `~/.favbrain/patterns/<name>.md` 即插即用：
+
+| Pattern | 适用场景 | 核心输出结构 |
+|---|---|---|
+| `default` | 通用五步闭环（默认） | 智能路由摘要 + 事实核查 + 结构拆解 + 条件蒸馏 `SKILL.md` |
+| `extract_wisdom` | 长文/深度观点提纯 | `Core Insights` / `Counter-Intuitive Ideas` / `Verbatim Quotes` / `Actionable Items` |
+| `viral_teardown` | 短视频/爆款图文拆解 | `Opening Hook Mechanics` / `Pacing & Structure Rhythm` / `Emotional Triggers` / `Reusable Template` |
+| `fact_check` | 事实核查与软广排雷 | `Trust Verdict` / `Verifiable Facts vs. Opinions` / `Reasoning Gaps` / `Promo Signals` |
+| `skill_distill` | 方法论直接转技能 | 强制输出工作流蓝图并导出独立 `SKILL.md` |
+
+```bash
+favbrain patterns                               # 列出内置与自定义 ~/.favbrain/patterns/*.md
+favbrain analyze 1 --pattern extract_wisdom     # 按指定 Pattern 重拆已有收藏
+```
+
+### 2. 借鉴 Karakeep：极速秒收 + 后台加工队列
+丢进链接毫秒级落库返回（不阻塞等待抓取或模型推理），再串行批量加工，单条异常绝不拖垮整批并支持一键重试：
+
+```text
+favbrain add <url> --queue  ──▶  [queued] ──▶ [processing] ──▶ [ready]
+                                                   │
+                                                   └──(异常写入 last_error)──▶ [failed]
+                                                                                  │
+                                    favbrain process --retry-failed ──────────────┘
+```
+
+- `favbrain add https://example.org/post --queue --pattern extract_wisdom`：完成 SSRF 校验后毫秒级入队（`status=queued`）。
+- `favbrain queue`：查看 `queued / processing / ready / partial / failed` 队列分布及失败原因。
+- `favbrain process --limit 20 --retry-failed`：延迟补抓网页内容、串行运行 AI 并重试失败/部分成功条目。
+- **Web API & 工作台**：提供 `GET /api/patterns`、`GET /api/queue`、`POST /api/queue/process`，界面顶部与详情页可直接切换 Pattern 并一键 **Process Queue / Retry Failed**。
 
 ---
 
@@ -223,14 +260,16 @@ favbrain search "SQLite"
 
 ---
 
-## 接入 AI 编程助手（只读 MCP Server）
+## 接入 AI 编程助手（MCP Server）
 
-`favbrain mcp` 通过标准 JSON-RPC 2.0 stdio 暴露 5 个只读工具：
+`favbrain mcp` 默认以**只读模式**通过 JSON-RPC 2.0 stdio 暴露工具（传入 `--allow-write` 可解锁 `process_queue`）：
 - `search_stashes(query, platform?, folder?, limit?)`
 - `get_stash_detail(item_id)`
 - `list_folders()`
 - `list_skills(query?)`
 - `get_skill_markdown(slug)`
+- `list_patterns()`
+- `process_queue(item_id?, pattern?, limit?, retry_failed?, provider?)` *（需使用 `favbrain mcp --allow-write` 启动）*
 
 ### Cursor（`.cursor/mcp.json`）
 

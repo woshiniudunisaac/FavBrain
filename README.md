@@ -91,8 +91,8 @@ Most bookmark managers are write-only graveyards. **FavBrain** is a **100% local
 
 1. **Ingests compliantly** from public URLs (SSRF-guarded), Chrome/Safari/Edge bookmark HTML, X offline bookmark JSON (`note_tweet`, `quoted_tweet`, X Articles), official GitHub CLI (`gh api user/starred`), official `douyin-open-cli` JSON, and Markdown inbox folders.
 2. **Transcribes locally at 0 API cost** (subtitle-first; anti-OOM 5-minute chunked Whisper fallback with guaranteed `0 MB` temp media residue).
-3. **Runs a 4-in-1 AI pipeline (BYOK)** with smart content routing (`podcast_long` verbatim preservation vs `repo` engineering digest vs `standard` article/video notes), fact-check & hidden-ad audit, structure breakdown, and **1-click `SKILL.md` distillation**.
-4. **Exposes everything three ways**: a modern local **Web Workbench** (`127.0.0.1:8765`), an AI-native **CLI**, and a **Read-Only MCP Server** for Cursor, Claude Code, and Codex.
+3. **Runs a Modular Pattern + Queue Pipeline (Fabric & Karakeep inspired)**: fast-capture URLs in milliseconds (`--queue`: `queued -> processing -> ready / failed` with retry), then execute pluggable Markdown **Patterns** (`default`, `extract_wisdom`, `viral_teardown`, `fact_check`, `skill_distill`, or custom `~/.favbrain/patterns/<name>.md`) with **1-click `SKILL.md` distillation**.
+4. **Exposes everything three ways**: a modern local **Web Workbench** (`127.0.0.1:8765`), an AI-native **CLI**, and an **MCP Server** (`favbrain mcp`, read-only by default).
 
 ---
 
@@ -100,17 +100,54 @@ Most bookmark managers are write-only graveyards. **FavBrain** is a **100% local
 
 ```mermaid
 flowchart LR
-    A["Public URLs & Offline Exports\n(Web, YouTube, Bilibili, Podcast,\nGitHub gh CLI, X JSON, Bookmarks HTML)"] --> B["favbrain.ingest\n(SSRF Guard + Compliant Parsers)"]
+    A["Public URLs & Offline Exports\n(Web, YouTube, Bilibili, Podcast,\nGitHub gh CLI, X JSON, Bookmarks HTML)"] --> B["favbrain.ingest\n(SSRF Guard + Fast-Capture --queue)"]
     B --> C["favbrain.transcribe\n(Subtitle-First + Chunked Whisper\n-> atomic .md.gz <= 4 MiB)"]
-    B --> D[("SQLite WAL + FTS5\n~/.favbrain/favbrain.sqlite3")]
+    B --> D[("SQLite WAL + FTS5\nQueue: queued->processing->ready|failed\n~/.favbrain/favbrain.sqlite3")]
     C --> D
-    D --> E["favbrain.ai_engine (BYOK)\n1. Auto-Categorize (folder_locked=1)\n2. Fact-Check & Hidden-Ad Audit\n3. Structure / Hook Breakdown\n4. SKILL.md Distiller"]
+    P["favbrain.patterns\n(Built-in + ~/.favbrain/patterns/*.md)"] --> E["favbrain.ai_engine (BYOK)\n1. Auto-Categorize (folder_locked=1)\n2. Pattern Pipeline / Fact-Check / Breakdown\n3. SKILL.md Distiller"]
+    D --> E
     E --> D
     E --> F["Exported Agent Skills\n~/.favbrain/skills/<slug>/SKILL.md"]
     D --> G["Local Web Workbench\nhttp://127.0.0.1:8765"]
-    D --> H["CLI\nfavbrain search / distill"]
-    D --> I["Read-Only MCP Server\nJSON-RPC 2.0 over stdio"]
+    D --> H["CLI\nfavbrain add --queue / analyze / process"]
+    D --> I["MCP Server\nJSON-RPC 2.0 over stdio"]
 ```
+
+---
+
+## Modular Patterns & Fast-Capture Queue (Fabric + Karakeep Architecture)
+
+### 1. Fabric-Inspired Pluggable Patterns
+Every item can run through a built-in Pattern or any custom Markdown file dropped into `~/.favbrain/patterns/<name>.md`:
+
+| Pattern | Purpose | Key Output |
+|---|---|---|
+| `default` | Full 5-step pipeline | Smart-routed summary + fact-check + breakdown + auto `SKILL.md` |
+| `extract_wisdom` | Deep knowledge extraction | Core Insights, Counter-Intuitive Ideas, Verbatim Quotes, Actionable Items |
+| `viral_teardown` | Content & growth mechanics | Opening Hook, Pacing & Structure Rhythm, Emotional Triggers, Reusable Template |
+| `fact_check` | Skeptical verification | Trust Verdict, Facts vs. Opinions, Reasoning Gaps, Verification & Promo Flags |
+| `skill_distill` | Direct Skill synthesis | Skill Blueprint + forced standalone `SKILL.md` export |
+
+```bash
+favbrain patterns                               # List built-in & ~/.favbrain/patterns/*.md
+favbrain analyze 1 --pattern extract_wisdom     # Re-analyze an item with any Pattern
+```
+
+### 2. Karakeep-Inspired Fast-Capture Queue
+Capture links in milliseconds without waiting for scraping or LLM inference, then process serially with automatic failure isolation and retry:
+
+```text
+favbrain add <url> --queue  ──▶  [queued] ──▶ [processing] ──▶ [ready]
+                                                   │
+                                                   └──(error recorded in last_error)──▶ [failed]
+                                                                                          │
+                                    favbrain process --retry-failed ──────────────────────┘
+```
+
+- `favbrain add https://example.org/post --queue --pattern extract_wisdom`: SSRF-check & enqueue immediately (`status=queued`).
+- `favbrain queue`: inspect counts across `queued`, `processing`, `ready`, `partial`, `failed` + error details.
+- `favbrain process --limit 20 --retry-failed`: lazily hydrate queued URLs, run AI serially, and retry failed/partial items.
+- **Web API & UI**: `GET /api/patterns`, `GET /api/queue`, `POST /api/queue/process`, plus pattern dropdowns and **Process Queue / Retry Failed** controls in the Web Workbench.
 
 ---
 
@@ -206,14 +243,16 @@ Copy `.env.example` to `.env` and configure any provider you prefer. When no key
 
 ---
 
-## Connect to AI Coding Agents (Read-Only MCP)
+## Connect to AI Coding Agents (MCP Server)
 
-`favbrain mcp` exposes 5 read-only tools over JSON-RPC 2.0 stdio:
+`favbrain mcp` runs **read-only by default** over JSON-RPC 2.0 stdio (pass `--allow-write` to enable `process_queue`):
 - `search_stashes(query, platform?, folder?, limit?)`
 - `get_stash_detail(item_id)`
 - `list_folders()`
 - `list_skills(query?)`
 - `get_skill_markdown(slug)`
+- `list_patterns()`
+- `process_queue(item_id?, pattern?, limit?, retry_failed?, provider?)` *(requires `favbrain mcp --allow-write`)*
 
 ### Cursor (`.cursor/mcp.json`)
 
@@ -247,8 +286,13 @@ args = ["mcp"]
 ## CLI Cheat Sheet
 
 ```bash
-# Add & process a public URL
-favbrain add https://example.org/article --process
+# Fast-capture into queue (millisecond return) or add & process immediately
+favbrain add https://example.org/article --queue --pattern extract_wisdom
+favbrain add https://example.org/article --process --pattern viral_teardown
+
+# Inspect Patterns & Queue
+favbrain patterns
+favbrain queue
 
 # Offline / Official Importers
 favbrain import-bookmarks ~/Downloads/bookmarks.html
@@ -258,8 +302,9 @@ favbrain import-douyin-json ~/Downloads/douyin-open.json
 favbrain import-markdown ~/Notes/reading-list.md
 favbrain import-inbox ~/Notes/Inbox/
 
-# Process pending items & distill a standalone SKILL.md
-favbrain process --provider auto
+# Process queue (with failed retry), analyze with a pattern, & distill SKILL.md
+favbrain process --provider auto --retry-failed
+favbrain analyze 1 --pattern fact_check
 favbrain distill 1 --export-dir ~/.cursor/skills
 ```
 

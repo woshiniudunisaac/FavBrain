@@ -152,6 +152,32 @@ class TestSkillBundle(unittest.TestCase):
             text = path.read_text(encoding="utf-8").lower()
             self.assertNotIn(LEGACY_BRAND, text, f"Legacy name found in {path}")
 
+    def test_fabric_pattern_routing_and_karakeep_queue_docs(self) -> None:
+        skill_text = SKILL_MD.read_text(encoding="utf-8")
+        for marker in (
+            "Default Trigger Routing & Pattern Pipeline",
+            "extract_wisdom",
+            "viral_teardown",
+            "fact_check",
+            "skill_distill",
+            "--queue",
+        ):
+            self.assertIn(marker, skill_text, f"Missing {marker!r} in SKILL.md")
+
+        for doc in (README_CN_MD, README_EN_MD):
+            text = doc.read_text(encoding="utf-8")
+            for marker in (
+                "extract_wisdom",
+                "viral_teardown",
+                "fact_check",
+                "skill_distill",
+                "favbrain queue",
+                "--retry-failed",
+                "/api/patterns",
+                "/api/queue/process",
+            ):
+                self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
+
 
 if __name__ == "__main__":
     unittest.main()
