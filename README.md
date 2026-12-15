@@ -8,6 +8,12 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Zero Core Dependencies](https://img.shields.io/badge/core%20deps-0%20(stdlib)-brightgreen.svg)](#5-minute-quickstart)
 
+![FavBrain Local Workbench](docs/assets/favbrain-workbench.png)
+
+![FavBrain Structured Note & Skill Detail](docs/assets/favbrain-skill-detail.png)
+
+> If FavBrain saves you time, consider giving it a ⭐ Star so you don't lose track of upcoming updates.
+
 ---
 
 ## Choose Your Edition (Quickstart)
@@ -267,7 +273,15 @@ favbrain distill 1 --export-dir ~/.cursor/skills
 
 ---
 
-## Roadmap (v0.2)
+## ⭐ Public Roadmap (Unlocked by Community Demand)
+
+Features are prioritized by real user demand — vote or share your workflow bottlenecks in [GitHub Issues](https://github.com/woshiniudunisaac/FavBrain/issues):
+
+- **`⭐ 50 Stars`**: Step-by-step guide for forwarding links from mobile WeChat to a home computer running WorkBuddy + `FavBrain` for automatic organizing and reply-back.
+- **`⭐ 100 Stars`**: Double-click one-click launcher bundles for Windows & macOS (zero terminal required).
+- **`⭐ 200 Stars`**: Official compliant integration for the #1 most-voted platform in GitHub Issues / community polls.
+
+### Longer-Term Exploration (v0.2+)
 
 - **Browser Extension**: 1-click stash from Chrome/Arc/Safari directly to `127.0.0.1:8765`.
 - **Chat Bot Capture**: Drop links from Telegram / Slack / mobile Shortcuts into your local inbox.

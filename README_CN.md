@@ -8,6 +8,12 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![零核心依赖](https://img.shields.io/badge/%E6%A0%B8%E5%BF%83%E4%BE%9D%E8%B5%96-0%20(%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93)-brightgreen.svg)](#5-%E5%88%86%E9%92%9F%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B)
 
+![FavBrain Local Workbench](docs/assets/favbrain-workbench.png)
+
+![FavBrain Structured Note & Skill Detail](docs/assets/favbrain-skill-detail.png)
+
+> 觉得顺手欢迎右上角点个 ⭐ Star 防走丢，后续发新版第一时间可见。
+
 ---
 
 ## 双入口选择（快速上手）
@@ -263,7 +269,15 @@ args = ["mcp"]
 
 ---
 
-## 路线图（v0.2）
+## ⭐ Roadmap / 公开路线图（按呼声解锁）
+
+社区呼声越高的方向越优先落地，欢迎在 [GitHub Issues](https://github.com/woshiniudunisaac/FavBrain/issues) 投票或补充你的真实卡点：
+
+- **`⭐ 50 Stars`**：补齐「手机微信转发链接 → 家里电脑 WorkBuddy 自动跑 `FavBrain` 整理回传」保姆级实操方案
+- **`⭐ 100 Stars`**：提供 Windows / macOS 双击一键启动包（彻底告别命令行）
+- **`⭐ 200 Stars`**：按 GitHub Issues / 社区投票 Top 1 的平台优先补齐官方合规适配
+
+### 后续探索方向（v0.2+）
 
 - **浏览器插件**：在 Chrome / Arc / Safari 中一键收藏并直送本地 `127.0.0.1:8765`。
 - **聊天机器人速存**：支持 Telegram / 飞书 / 手机快捷指令将链接投递至本地 Inbox 自动入库。
