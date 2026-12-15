@@ -35,6 +35,35 @@ Pick the entry point that matches how you work — both share the same **5-Step 
 
 ---
 
+## 🐣 Beginner Quick-Start & FAQ (Non-Developer Friendly)
+
+> **Not sure what to say first? Paste this starter prompt + repo link straight into WorkBuddy / Claude / Cursor / ChatGPT:**
+> ```text
+> Help me understand this repo (https://github.com/woshiniudunisaac/FavBrain) and walk me through organizing 1 bookmark using the 10-Second Lite Pure-Skill Edition first — do not ask me to set up an API key or Docker right away.
+> ```
+
+1. **Where do I start — read the code myself or hand it to my AI?**
+   Send the repo link and the starter prompt above straight to **WorkBuddy, Claude, Cursor, or ChatGPT**. Let the AI walk you through 1 bookmark with the Lite Pure-Skill Edition before touching any terminal setup.
+2. **Is this a website or something installed inside WorkBuddy / my AI client?**
+   **The local webpage (`http://127.0.0.1:8765`) is only a catalog dashboard for human browsing; the AI you chat with does the real work** (reading links, auditing hidden ads, structuring notes, and distilling `SKILL.md`). With Lite Pure-Skill Edition, you don't even need the web UI — the AI writes clean Markdown into `~/FavBrain-Vault/`.
+3. **Can I use bookmarks saved on my phone? Why does the AI say it only runs on desktop?**
+   **Yes — mobile saving and desktop organizing work together.** Bookmarks you tap on your phone (Xiaohongshu, Douyin, Bilibili, etc.) live in your platform cloud account; your desktop simply hosts the local catalog view or runs your AI batch workflow against them.
+4. **Do I have to paste links manually every time, or can it auto-sync?**
+   Start simple in two tiers:
+   - **Tier A — Beginner (0 risk, recommended):** Paste **3–5 top links** (or an exported browser bookmarks file) straight into chat for 10-second results.
+   - **Tier B — Optional Auto-Sync:** Once comfortable, connect community plugins like [`xpzouying/xiaohongshu-mcp`](https://github.com/xpzouying/xiaohongshu-mcp) via QR login so newly saved mobile posts sync into AI automatically.
+5. **What is MCP? Is it a Xiaohongshu-specific port?**
+   No — **MCP is the "USB-C universal plug standard" for AI.** Xiaohongshu, Douyin, GitHub, local files, and FavBrain's own `favbrain mcp` each provide a plugin on the same open protocol; plug in whichever platform you want your AI to access.
+6. **Is the `xiaohongshu-mcp` login window (`xiaohongshu-login`) safe? Is it hard to set up?**
+   `xiaohongshu-login` is the built-in QR login helper from the open-source `xiaohongshu-mcp` plugin, not malware (and FavBrain core never touches your cookies). Honestly, setup takes ~3 minutes for developers, but **non-coders often get stuck** on Docker/binary installs, `mcp.json`, and QR pairing — pasting links in Tier A is totally fine. Two crucial tips: ① **never stay logged into Xiaohongshu desktop web on the same account simultaneously** (sessions kick each other out); ② **test with a secondary account first and avoid rapid bulk polling**.
+7. **Why did WorkBuddy warn about "sensitive credentials", and why only 5–10 items per chat?**
+   - **Credential prompt:** Client scanners previously flagged placeholder strings in the `.env.example` template. `.env.example` holds zero real secrets, and **`v0.1.3` removes every token-like placeholder** to stop false alarms (just keep your own populated `.env` private).
+   - **5–10 items & zero-stress batching:** Packing too many items into one chat degrades reasoning and hits free limits. Pick what fits: **free chat** (3–5, up to 5–10 items at $0), **local Ollama** (`FAVBRAIN_PROVIDER=ollama`, unlimited $0), or **low-cost BYOK API** (e.g., DeepSeek/SiliconFlow with free offline Whisper transcription — usually pennies per 100 items).
+
+> Getting stuck is completely normal — most people never revisit their saved links at all, and you're already building an AI knowledge workflow. Hit a new snag? Open an [Issue](https://github.com/woshiniudunisaac/FavBrain/issues) so we can keep improving this guide.
+
+---
+
 ## Why FavBrain?
 
 Most bookmark managers are write-only graveyards. **FavBrain** is a **100% local, zero-dependency Python workbench** that:
@@ -133,7 +162,7 @@ If you already have these popular community tools or official CLIs installed loc
    ```bash
    FAVBRAIN_PROVIDER=openai \
    FAVBRAIN_BASE_URL=https://api.deepseek.com/v1 \
-   FAVBRAIN_API_KEY=sk-your-deepseek-key \
+   FAVBRAIN_API_KEY="<YOUR_DEEPSEEK_API_KEY>" \
    FAVBRAIN_MODEL=deepseek-chat \
    favbrain process
    ```

@@ -14,6 +14,8 @@ SKILL_MD = REPO_ROOT / "skills" / "favbrain" / "SKILL.md"
 QUICK_PROMPT_MD = REPO_ROOT / "skills" / "favbrain" / "references" / "quick-prompt-cn.md"
 README_CN_MD = REPO_ROOT / "README_CN.md"
 README_EN_MD = REPO_ROOT / "README.md"
+ENV_EXAMPLE = REPO_ROOT / ".env.example"
+PYPROJECT_TOML = REPO_ROOT / "pyproject.toml"
 LEGACY_BRAND = "stash" + "2" + "skill"
 
 
@@ -61,10 +63,65 @@ class TestSkillBundle(unittest.TestCase):
                 self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
 
     def test_version_and_ollama_provider_shorthand(self) -> None:
-        self.assertEqual(favbrain.__version__, "0.1.2")
+        self.assertEqual(favbrain.__version__, "0.1.3")
+        self.assertIn(
+            f'version = "{favbrain.__version__}"',
+            PYPROJECT_TOML.read_text(encoding="utf-8"),
+        )
         provider = resolve_provider("ollama")
         self.assertIsInstance(provider, OpenAICompatibleProvider)
         self.assertEqual(provider.base_url, "http://localhost:11434/v1")
+
+    def test_env_example_has_no_secret_placeholders(self) -> None:
+        self.assertTrue(ENV_EXAMPLE.is_file(), f"Missing {ENV_EXAMPLE}")
+        text = ENV_EXAMPLE.read_text(encoding="utf-8")
+        forbidden_markers = (
+            "your-secret" + "-token",
+            "sk" + "-",
+            "AI" + "za",
+            "ghp" + "_",
+        )
+        for marker in forbidden_markers:
+            self.assertNotIn(marker, text, f"Forbidden placeholder {marker!r} found in .env.example")
+
+        key_line_re = re.compile(r"^\s*#?\s*([A-Z0-9_]*(?:KEY|TOKEN))\s*=(.*)$")
+        found_keys = []
+        for raw_line in text.splitlines():
+            match = key_line_re.match(raw_line)
+            if match:
+                found_keys.append(match.group(1))
+                self.assertEqual(
+                    match.group(2).strip(),
+                    "",
+                    f"Credential template {match.group(1)} in .env.example must stay empty",
+                )
+        self.assertIn("FAVBRAIN_API_KEY", found_keys)
+
+    def test_beginner_faq_guides_present(self) -> None:
+        cn_text = README_CN_MD.read_text(encoding="utf-8")
+        en_text = README_EN_MD.read_text(encoding="utf-8")
+        for marker in (
+            "非程序员 / 小白 3 分钟避坑指南",
+            "127.0.0.1:8765",
+            "USB-C",
+            "xiaohongshu-login",
+            ".env.example",
+            "FAVBRAIN_PROVIDER=ollama",
+        ):
+            self.assertIn(marker, cn_text, f"Missing {marker!r} in README_CN.md")
+        for marker in (
+            "Beginner Quick-Start & FAQ",
+            "127.0.0.1:8765",
+            "USB-C",
+            "xiaohongshu-login",
+            ".env.example",
+            "FAVBRAIN_PROVIDER=ollama",
+        ):
+            self.assertIn(marker, en_text, f"Missing {marker!r} in README.md")
+
+        sample_key_prefix = "sk-" + "your-"
+        self.assertNotIn(sample_key_prefix, cn_text)
+        self.assertNotIn(sample_key_prefix, en_text)
 
     def test_quick_prompt_is_usable(self) -> None:
         content = QUICK_PROMPT_MD.read_text(encoding="utf-8")
