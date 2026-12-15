@@ -99,7 +99,7 @@ class TestSkillBundle(unittest.TestCase):
                 self.assertIn(marker, text, f"Missing {marker!r} in {doc.name}")
 
     def test_version_and_ollama_provider_shorthand(self) -> None:
-        self.assertEqual(favbrain.__version__, "0.1.4")
+        self.assertEqual(favbrain.__version__, "0.2.0")
         self.assertIn(
             f'version = "{favbrain.__version__}"',
             PYPROJECT_TOML.read_text(encoding="utf-8"),
