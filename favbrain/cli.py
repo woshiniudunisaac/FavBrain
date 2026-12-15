@@ -48,6 +48,12 @@ def build_parser() -> argparse.ArgumentParser:
     # init
     p_init = sub.add_parser("init", help="Initialize local SQLite database and directories")
     p_init.add_argument("--demo", action="store_true", help="Seed 3 realistic demo stashes & 1 distilled SKILL.md")
+    p_init.add_argument(
+        "--lang",
+        choices=("en", "zh"),
+        default="en",
+        help="Demo dataset language when --demo is passed: en (default) or zh",
+    )
 
     # add
     p_add = sub.add_parser("add", help="Add a single public URL (SSRF-checked)")
@@ -133,10 +139,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  Transcripts: {config.transcripts_dir}")
         print(f"  Skills:      {config.skills_dir}")
         if args.demo:
-            info = seed_demo_data(storage)
-            print(f"Seeded {info['seeded_items']} demo stashes and distilled skill '{info['demo_skill_slug']}'.")
+            info = seed_demo_data(storage, lang=args.lang)
+            print(f"Seeded {info['seeded_items']} demo stashes ({info['lang']}) and distilled skill '{info['demo_skill_slug']}'.")
             print(f"  Exported SKILL.md: {info['demo_skill_path']}")
-            print("Next: run `favbrain serve` and open http://127.0.0.1:8765")
+            if args.lang == "zh":
+                print("Next: run `favbrain serve` and open http://127.0.0.1:8765/?lang=zh")
+            else:
+                print("Next: run `favbrain serve` and open http://127.0.0.1:8765")
         return 0
 
     if args.command == "add":
@@ -144,6 +153,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         item = res["item"]
         verb = "Added" if res["created"] else "Updated"
         print(f"{verb} item #{item['id']} [{item['platform']}]: {item['title']}")
+        if res.get("hint"):
+            print(f"Hint: {res['hint']}")
         if args.process:
             proc = process_item(storage, item["id"], provider_name=args.provider)
             status = (proc.get("item") or {}).get("status", "unknown")

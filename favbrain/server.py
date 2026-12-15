@@ -259,7 +259,10 @@ def create_server(
                     if body.get("process"):
                         proc = process_item(storage, item["id"], provider_name=provider_name)
                         item = proc["item"]
-                    self._send_json(HTTPStatus.CREATED if res["created"] else HTTPStatus.OK, {"item": item, "created": res["created"]})
+                    self._send_json(
+                        HTTPStatus.CREATED if res["created"] else HTTPStatus.OK,
+                        {"item": item, "created": res["created"], "hint": res.get("hint", "")},
+                    )
                     return
 
                 if path == "/api/folders":

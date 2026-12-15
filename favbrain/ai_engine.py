@@ -16,11 +16,11 @@ from favbrain.storage import Storage, slugify
 from favbrain.transcribe import detect_local_asr_backend, transcribe_media_to_archive
 
 FOLDER_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
-    ("ai-workflows", ("agent", "llm", "prompt", "mcp", "skill", "rag", "workflow", "claude", "gpt", "ollama", "whisper", "ai")),
-    ("dev-open-source", ("github", "python", "rust", "typescript", "sqlite", "cli", "docker", "api", "repo", "open-source", "git", "code")),
-    ("content-growth", ("hook", "viral", "youtube", "newsletter", "creator", "audience", "retention", "thumbnail", "storytelling", "seo")),
-    ("business-product", ("pricing", "saas", "startup", "product", "growth", "revenue", "market", "strategy", "founder", "positioning")),
-    ("research-learning", ("paper", "study", "podcast", "interview", "book", "mental model", "research", "history", "science", "framework")),
+    ("ai-workflows", ("agent", "llm", "prompt", "mcp", "skill", "rag", "workflow", "claude", "gpt", "ollama", "whisper", "ai", "工作流", "提示词", "智能体", "大模型", "语音转写", "蒸馏")),
+    ("dev-open-source", ("github", "python", "rust", "typescript", "sqlite", "cli", "docker", "api", "repo", "open-source", "git", "code", "开源", "代码", "工具链", "数据库")),
+    ("content-growth", ("hook", "viral", "youtube", "newsletter", "creator", "audience", "retention", "thumbnail", "storytelling", "seo", "爆款", "选题", "钩子", "小红书", "抖音", "自媒体", "留存", "口播")),
+    ("business-product", ("pricing", "saas", "startup", "product", "growth", "revenue", "market", "strategy", "founder", "positioning", "商业", "产品", "定价", "增长", "变现", "定位")),
+    ("research-learning", ("paper", "study", "podcast", "interview", "book", "mental model", "research", "history", "science", "framework", "播客", "方法论", "研究", "访谈", "论文", "书单")),
 ]
 
 PROMO_MARKERS = (
