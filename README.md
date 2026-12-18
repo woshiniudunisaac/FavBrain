@@ -4,6 +4,7 @@
 
 > **Stop letting 700+ bookmarks collect dust — turn cross-platform bookmarks, articles, videos, podcasts, and GitHub stars into structured knowledge & executable AI Agent Skills (`SKILL.md`) locally, with 0 Token standby.**
 
+[![Release v0.2.1](https://img.shields.io/badge/release-v0.2.1-orange.svg)](https://github.com/woshiniudunisaac/FavBrain/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Zero Core Dependencies](https://img.shields.io/badge/core%20deps-0%20(stdlib)-brightgreen.svg)](#5-minute-quickstart)
@@ -18,7 +19,20 @@
 
 ## Choose Your Edition (Quickstart)
 
-Pick the entry point that matches how you work — both share the same **5-Step Lightweight Skill Loop (`Collect -> Local Transcribe -> Structured Fact-Check -> Deep Podcast Breakdown -> Distill Skill`)** and seamlessly upgrade into each other:
+### 💿 Double-Click Desktop Edition (Zero Python · Zero API Key — GitHub Releases)
+
+Want to try the full local Web Workbench immediately without installing Python or touching a terminal? Download the standalone bundle from **[GitHub Releases](https://github.com/woshiniudunisaac/FavBrain/releases)**:
+
+- **macOS (Apple Silicon `.dmg` / `.zip`)**: Download `FavBrain-v0.2.1-macos-arm64.dmg` → drag `FavBrain.app` into `Applications` → double-click to launch `http://127.0.0.1:8765` (preloaded with 3 demo bookmarks & 1 `SKILL.md`; click **Quit** in the top-right bar to stop cleanly).
+  - **macOS first-open 5-second Gatekeeper note** (unsigned open-source build): Right-click `FavBrain.app` → **Open**, or go to **System Settings → Privacy & Security → Open Anyway**, or run one line in Terminal:
+    ```bash
+    xattr -cr /Applications/FavBrain.app
+    ```
+- **Windows (x64 `.zip`)**: Download `FavBrain-v0.2.1-windows-x64.zip` → extract the full folder → double-click `FavBrain.exe` (if SmartScreen appears, click **More info → Run anyway**).
+
+> **Host-First by default**: The desktop workbench runs 100% locally with zero API keys required. Pair it with your existing AI client (Claude Code / Cursor / WorkBuddy / ChatGPT) or connect optional BYOK later when needed.
+
+Pick the entry point that matches how you work — all editions share the same **5-Step Lightweight Skill Loop (`Collect -> Local Transcribe -> Structured Fact-Check -> Deep Podcast Breakdown -> Distill Skill`)** and seamlessly upgrade into each other:
 
 | Dimension | ⚡ Lite Pure-Skill Edition (10s Zero-Install, Recommended) | 🖥️ Full Local Workbench Edition |
 |---|---|---|

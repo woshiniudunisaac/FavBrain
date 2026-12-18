@@ -6,15 +6,19 @@ IO: Serves static web assets and JSON REST endpoints backed by local SQLite Stor
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import mimetypes
 import re
+import sys
+import threading
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from favbrain import __version__
 from favbrain.ai_engine import (
     distill_skill,
     process_item,
@@ -27,9 +31,9 @@ from favbrain.patterns import list_patterns, load_pattern
 from favbrain.security import SSRFError
 from favbrain.storage import Storage
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB JSON payload cap
 LOCAL_ORIGINS = {"127.0.0.1", "localhost", "::1"}
+LOOPBACK_CLIENTS = {"127.0.0.1", "::1"}
 STATIC_CONTENT_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -37,6 +41,37 @@ STATIC_CONTENT_TYPES: dict[str, str] = {
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
 }
+
+
+def resolve_web_dir() -> Path:
+    """Resolve the bundled `web/` static assets directory (supports PyInstaller `_MEIPASS` and wheel installs)."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(meipass)
+            candidates.extend([base / "favbrain" / "web", base / "web"])
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([exe_dir / "favbrain" / "web", exe_dir / "_internal" / "favbrain" / "web"])
+
+    candidates.append(Path(__file__).resolve().parent / "web")
+
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate.resolve()
+
+    try:
+        res_dir = importlib.resources.files("favbrain").joinpath("web")
+        res_path = Path(str(res_dir))
+        if (res_path / "index.html").is_file():
+            return res_path.resolve()
+    except Exception:
+        pass
+
+    return (Path(__file__).resolve().parent / "web").resolve()
+
+
+WEB_DIR = resolve_web_dir()
 
 
 def _is_allowed_origin(origin: str, server_host: str) -> bool:
@@ -53,11 +88,16 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     provider_name: str | None = None,
+    desktop_mode: bool = False,
+    allow_shutdown: bool = False,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> ThreadingHTTPServer:
     """Create a configured ThreadingHTTPServer instance without blocking."""
+    shutdown_enabled = bool(allow_shutdown or desktop_mode)
+    web_dir = resolve_web_dir()
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
-        server_version = "favbrain/0.1"
+        server_version = f"favbrain/{__version__}"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             # Keep server stdout quiet in tests; errors still surface via HTTP status
@@ -83,9 +123,9 @@ def create_server(
             self.wfile.write(body)
 
         def _send_static(self, rel_path: str) -> None:
-            target = (WEB_DIR / rel_path).resolve()
+            target = (web_dir / rel_path).resolve()
             try:
-                target.relative_to(WEB_DIR.resolve())
+                target.relative_to(web_dir.resolve())
             except ValueError:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden path"})
                 return
@@ -142,6 +182,19 @@ def create_server(
                 return
 
             try:
+                if path in ("/api/health", "/api/status"):
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "app": "favbrain",
+                            "version": __version__,
+                            "desktop_mode": bool(desktop_mode),
+                            "shutdown_enabled": shutdown_enabled,
+                        },
+                    )
+                    return
+
                 if path == "/api/overview":
                     self._send_json(HTTPStatus.OK, storage.get_overview())
                     return
@@ -158,6 +211,31 @@ def create_server(
                 if path == "/api/queue":
                     limit = validate_limit((qs.get("limit") or [None])[0], default=50, minimum=1, maximum=200)
                     self._send_json(HTTPStatus.OK, storage.get_queue_summary(limit=limit))
+                    return
+
+                if path == "/api/shutdown":
+                    if not shutdown_enabled:
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Shutdown endpoint is disabled"})
+                        return
+                    client_ip = (self.client_address[0] or "").strip()
+                    if client_ip not in LOOPBACK_CLIENTS:
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Shutdown is restricted to 127.0.0.1"})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "shutting_down": True, "app": "favbrain"},
+                    )
+                    srv = self.server
+
+                    def _trigger_shutdown() -> None:
+                        if on_shutdown is not None:
+                            try:
+                                on_shutdown()
+                            except Exception:
+                                pass
+                        srv.shutdown()
+
+                    threading.Thread(target=_trigger_shutdown, daemon=True).start()
                     return
 
                 if path == "/api/items":
@@ -267,6 +345,31 @@ def create_server(
             path = urllib.parse.urlparse(self.path).path
             try:
                 body = self._read_json_body()
+
+                if path == "/api/shutdown":
+                    if not shutdown_enabled:
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Shutdown endpoint is disabled"})
+                        return
+                    client_ip = (self.client_address[0] or "").strip()
+                    if client_ip not in LOOPBACK_CLIENTS:
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Shutdown is restricted to 127.0.0.1"})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "shutting_down": True, "app": "favbrain"},
+                    )
+                    srv = self.server
+
+                    def _trigger_shutdown() -> None:
+                        if on_shutdown is not None:
+                            try:
+                                on_shutdown()
+                            except Exception:
+                                pass
+                        srv.shutdown()
+
+                    threading.Thread(target=_trigger_shutdown, daemon=True).start()
+                    return
 
                 if path == "/api/items":
                     url = str(body.get("url") or "").strip()

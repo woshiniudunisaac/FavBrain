@@ -30,6 +30,8 @@ const I18N = {
     "status.failed": "Failed",
     "status.queued": "Queued",
     "topbar.themeTitle": "Toggle light/dark theme",
+    "topbar.quitBtn": "Quit",
+    "topbar.quitTitle": "Stop local FavBrain desktop server",
     "topbar.langToggle": "中文",
     "topbar.langTitle": "切换为简体中文",
     "topbar.statsPill": "{total} stashes · {unread} unread · {skills} skills",
@@ -110,6 +112,7 @@ const I18N = {
     "toast.distilling": "Distilling SKILL.md...",
     "toast.distilled": "SKILL.md distilled & exported!",
     "toast.createdFolder": 'Created folder "{name}"',
+    "toast.shuttingDown": "FavBrain server stopped. You can close this tab.",
     "route.standard": "STANDARD",
     "route.podcast_long": "LONG PODCAST",
     "route.repo": "REPO",
@@ -141,6 +144,8 @@ const I18N = {
     "status.failed": "失败",
     "status.queued": "排队中",
     "topbar.themeTitle": "切换浅色/深色主题",
+    "topbar.quitBtn": "退出服务",
+    "topbar.quitTitle": "安全关闭本地 FavBrain 服务",
     "topbar.langToggle": "EN",
     "topbar.langTitle": "Switch to English",
     "topbar.statsPill": "{total} 条收藏 · {unread} 未读 · {skills} 个技能",
@@ -221,6 +226,7 @@ const I18N = {
     "toast.distilling": "正在蒸馏 SKILL.md...",
     "toast.distilled": "SKILL.md 已蒸馏并导出！",
     "toast.createdFolder": "已创建文件夹“{name}”",
+    "toast.shuttingDown": "FavBrain 本地服务已安全退出，可关闭此标签页。",
     "route.standard": "标准拆解",
     "route.podcast_long": "长播客精读",
     "route.repo": "工程仓库",
@@ -1039,6 +1045,20 @@ function initEvents() {
   $("process-pending-btn").onclick = () => triggerQueueProcess(false);
   $("retry-failed-btn").onclick = () => triggerQueueProcess(true);
 
+  const quitBtn = $("quit-server-btn");
+  if (quitBtn) {
+    quitBtn.onclick = async () => {
+      quitBtn.disabled = true;
+      try {
+        await api("/api/shutdown", { method: "POST", body: JSON.stringify({}) });
+        showToast(t("toast.shuttingDown"));
+      } catch (err) {
+        quitBtn.disabled = false;
+        showToast(t("toast.error", { msg: err.message }));
+      }
+    };
+  }
+
   $("platform-tabs").querySelectorAll(".tab-btn").forEach((btn) => {
     btn.onclick = () => {
       state.platform = btn.dataset.platform;
@@ -1121,10 +1141,21 @@ function initEvents() {
   };
 }
 
+async function loadHealth() {
+  const quitBtn = $("quit-server-btn");
+  if (!quitBtn) return;
+  try {
+    const data = await api("/api/health");
+    quitBtn.classList.toggle("hidden", !data.shutdown_enabled);
+  } catch (_) {
+    quitBtn.classList.add("hidden");
+  }
+}
+
 async function boot() {
   initEvents();
   applyLanguage();
-  await Promise.all([loadPatterns(), loadOverview(), loadQueue(), loadItems(), loadSkills()]);
+  await Promise.all([loadHealth(), loadPatterns(), loadOverview(), loadQueue(), loadItems(), loadSkills()]);
 }
 
 boot();

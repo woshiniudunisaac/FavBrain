@@ -4,6 +4,7 @@
 
 > **别再让 700+ 收藏夹吃灰——在本地将跨平台书签、文章、视频、长播客与 GitHub Stars 转化为结构化知识与可执行的 AI Agent Skills（`SKILL.md`），闲置 0 Token 消耗。**
 
+[![Release v0.2.1](https://img.shields.io/badge/release-v0.2.1-orange.svg)](https://github.com/woshiniudunisaac/FavBrain/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![零核心依赖](https://img.shields.io/badge/%E6%A0%B8%E5%BF%83%E4%BE%9D%E8%B5%96-0%20(%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93)-brightgreen.svg)](#5-%E5%88%86%E9%92%9F%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B)
@@ -18,7 +19,20 @@
 
 ## 双入口选择（快速上手）
 
-按你的使用习惯任选其一——两个版本共享同一套 **「轻量 Skill 五步闭环：拿收藏 → 语音转文字 → 结构化核查 → 播客深度拆解 → 蒸馏 Skill」**，且随时无缝升级：
+### 💿 Mac `.dmg` / Windows `.zip` 免安装双击版（零 Python · 零 API Key — GitHub Releases）
+
+不想装 Python、不想敲命令行？直接前往 **[GitHub Releases](https://github.com/woshiniudunisaac/FavBrain/releases)** 下载独立免安装桌面版，双击即刻体验完整本地工作台：
+
+- **macOS（Apple Silicon `.dmg` / `.zip`）**：下载 `FavBrain-v0.2.1-macos-arm64.dmg` → 将 `FavBrain.app` 拖入 `Applications（应用程序）` → 双击启动并自动打开浏览器（首次启动自动写入 3 条中文演示收藏与 1 份可复制 `SKILL.md`；用完点右上角「退出服务」即可安全关闭）。
+  - **macOS 首次打开 5 秒放行说明**（开源免费版未购买苹果付费公证证书）：对 `FavBrain.app` 点 **右键 → 打开**，或在「系统设置 → 隐私与安全性」点击 **仍要打开**，或在终端执行一行命令：
+    ```bash
+    xattr -cr /Applications/FavBrain.app
+    ```
+- **Windows（x64 `.zip`）**：下载 `FavBrain-v0.2.1-windows-x64.zip` → 完整解压后双击 `FavBrain.exe`（若弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可）。
+
+> **Host-First 宿主优先**：双击版自带完整运行环境，100% 本地运行、零 API Key 开箱即看；配合你正在用的 AI 客户端（WorkBuddy / Cursor / Claude Code / 豆包 / ChatGPT）即可跑通完整收藏整理闭环。
+
+按你的使用习惯任选其一——所有版本共享同一套 **「轻量 Skill 五步闭环：拿收藏 → 语音转文字 → 结构化核查 → 播客深度拆解 → 蒸馏 Skill」**，且随时无缝升级：
 
 | 对比维度 | ⚡ 轻量纯 Skill 版（10 秒零安装，首选） | 🖥️ 完整本地工作台版 |
 |---|---|---|

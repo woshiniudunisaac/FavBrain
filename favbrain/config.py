@@ -152,7 +152,10 @@ class AppConfig:
         if data_dir is not None:
             resolved = Path(data_dir).expanduser().resolve()
         else:
-            env_home = os.environ.get("FAVBRAIN_HOME", "").strip()
+            env_home = (
+                os.environ.get("FAVBRAIN_DATA_DIR", "").strip()
+                or os.environ.get("FAVBRAIN_HOME", "").strip()
+            )
             if env_home:
                 resolved = Path(env_home).expanduser().resolve()
             else:
