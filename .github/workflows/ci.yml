@@ -126,3 +126,40 @@ jobs:
                   print(f"::error::git grep failed ({proc.returncode}): {proc.stderr}", file=sys.stderr)
                   raise SystemExit(proc.returncode)
           print("OK: static regression scan passed (0 hits)")
+
+  build-desktop-check:
+    name: Desktop Build & Smoke (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macos-arm64
+          - os: windows-latest
+            label: windows-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FavBrain and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . pyinstaller
+
+      - name: Build desktop package and run --headless-smoke
+        run: python scripts/build_desktop.py --output-dir release-artifacts
+
+      - name: Upload desktop test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: favbrain-desktop-${{ matrix.label }}
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7

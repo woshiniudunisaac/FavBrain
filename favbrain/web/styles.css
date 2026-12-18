@@ -190,6 +190,8 @@ body {
 .btn-danger-soft { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 .btn-danger-soft:hover { border-color: var(--danger); }
 .btn-icon { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; }
+.btn-quit { padding: 6px 9px; font-size: 0.78rem; color: var(--text-muted); border-color: var(--border); }
+.btn-quit:hover { color: var(--danger); border-color: var(--danger); }
 .lang-toggle-btn { min-width: 44px; font-size: 0.78rem; font-weight: 700; padding: 6px 9px; }
 .btn-mark-read { padding: 5px 10px; font-size: 0.78rem; }
 
