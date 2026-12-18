@@ -1,0 +1,14 @@
+{
+  "name": "favbrain-desktop",
+  "version": "0.3.0",
+  "private": true,
+  "description": "FavBrain Tauri v2 native desktop client (Douyin & Xiaohongshu MVP)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

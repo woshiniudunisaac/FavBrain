@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-desktop:
-    name: Build & Smoke (${{ matrix.label }})
+    name: Build Tauri v2 (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -31,26 +31,120 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
+          node-version: "22"
 
-      - name: Install FavBrain and PyInstaller
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install Tauri CLI dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Run Rust unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test -- --nocapture
+
+      - name: Build Tauri v2 native desktop bundle (macOS .app)
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: npx tauri build --bundles app
+
+      - name: Build Tauri v2 native desktop bundle (Windows NSIS + MSI)
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: npx tauri build
+
+      - name: Run headless smoke check and stage release files
+        shell: python
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install . pyinstaller
+          import json
+          import os
+          import shutil
+          import subprocess
+          import tempfile
+          from pathlib import Path
 
-      - name: Build desktop package and run --headless-smoke
-        run: python scripts/build_desktop.py --output-dir release-artifacts
+          conf = json.loads(Path("desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+          version = conf["version"]
+          out_dir = Path("release-artifacts")
+          out_dir.mkdir(parents=True, exist_ok=True)
 
-      - name: Upload platform release archives
+          bin_name = "favbrain-desktop.exe" if os.name == "nt" else "favbrain-desktop"
+          bin_path = Path("desktop/src-tauri/target/release") / bin_name
+          assert bin_path.exists(), f"Built binary not found: {bin_path}"
+          env = os.environ.copy()
+          env["FAVBRAIN_SMOKE"] = "1"
+          smoke = subprocess.run([str(bin_path)], env=env, capture_output=True, text=True, check=True)
+          print(smoke.stdout.strip())
+          assert "FAVBRAIN_SMOKE=OK" in smoke.stdout
+
+          bundle_root = Path("desktop/src-tauri/target/release/bundle")
+          collected = []
+          if os.name == "nt":
+              for exe in sorted((bundle_root / "nsis").glob("*.exe")):
+                  dst = out_dir / f"FavBrain-v{version}-windows-x64-setup.exe"
+                  shutil.copy2(exe, dst)
+                  collected.append(dst)
+              for msi in sorted((bundle_root / "msi").glob("*.msi")):
+                  dst = out_dir / f"FavBrain-v{version}-windows-x64.msi"
+                  shutil.copy2(msi, dst)
+                  collected.append(dst)
+          else:
+              app_path = bundle_root / "macos" / "FavBrain.app"
+              assert app_path.exists(), f"Built .app not found: {app_path}"
+              readme_content = (
+                  "FavBrain macOS 首次打开说明（开源免费未公证版）\n"
+                  "================================================\n\n"
+                  "1. 打开 FavBrain-v" + version + "-macos-arm64.dmg，将 FavBrain.app 拖入「应用程序（Applications）」。\n"
+                  "2. 若首次双击提示“无法验证开发者”，任选一种方式放行（仅需一次）：\n"
+                  "   - 方式 A：在访达中对 FavBrain.app 点「右键 → 打开」；\n"
+                  "   - 方式 B：打开「系统设置 → 隐私与安全性」底部点击「仍要打开」；\n"
+                  "   - 方式 C：在终端执行：xattr -cr /Applications/FavBrain.app\n"
+              )
+              readme_txt = out_dir / "首次打开说明-macOS.txt"
+              readme_txt.write_text(readme_content, encoding="utf-8")
+
+              dmg_dst = out_dir / f"FavBrain-v{version}-macos-arm64.dmg"
+              with tempfile.TemporaryDirectory(prefix="favbrain_dmg_") as stage_str:
+                  stage = Path(stage_str)
+                  subprocess.run(["cp", "-R", str(app_path), str(stage / "FavBrain.app")], check=True)
+                  os.symlink("/Applications", stage / "Applications")
+                  (stage / "首次打开说明-macOS.txt").write_text(readme_content, encoding="utf-8")
+                  subprocess.run(
+                      [
+                          "hdiutil", "create",
+                          "-volname", "FavBrain",
+                          "-srcfolder", str(stage),
+                          "-ov",
+                          "-format", "UDZO",
+                          str(dmg_dst),
+                      ],
+                      check=True,
+                  )
+              collected.extend([dmg_dst, readme_txt])
+
+          assert collected, f"No bundle artifacts found under {bundle_root}"
+          for p in collected:
+              size_mb = p.stat().st_size / (1024 * 1024)
+              print(f"Staged release file: {p.name} ({size_mb:.2f} MB)")
+
+      - name: Upload platform release assets
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.label }}
           path: |
             release-artifacts/*.dmg
-            release-artifacts/*.zip
+            release-artifacts/*.exe
+            release-artifacts/*.msi
+            release-artifacts/*.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -59,7 +153,7 @@ jobs:
     needs: build-desktop
     runs-on: ubuntu-latest
     steps:
-      - name: Download all platform archives
+      - name: Download all platform assets
         uses: actions/download-artifact@v4
         with:
           pattern: desktop-*
@@ -69,7 +163,7 @@ jobs:
       - name: Generate unified SHA256SUMS.txt
         run: |
           cd release-artifacts
-          sha256sum *.dmg *.zip > SHA256SUMS.txt
+          sha256sum *.dmg *.exe *.msi > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -87,5 +181,7 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/*.dmg
-            release-artifacts/*.zip
+            release-artifacts/*.exe
+            release-artifacts/*.msi
+            release-artifacts/*.txt
             release-artifacts/SHA256SUMS.txt

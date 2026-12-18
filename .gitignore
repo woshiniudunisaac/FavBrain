@@ -21,3 +21,7 @@ build/
 *.mp4
 *.wav
 *.m4a
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/dist/
+release-artifacts/
