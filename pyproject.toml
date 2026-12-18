@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "favbrain"
-version = "0.2.1"
+version = "0.3.0"
 description = "Local AI-Native Bookmark-to-Skill Workbench — turn cross-platform bookmarks, articles, videos, podcasts, and GitHub stars into structured knowledge and agent-ready SKILL.md files."
 readme = "README.md"
 license = { file = "LICENSE" }

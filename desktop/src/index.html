@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FavBrain — 抖音 & 小红书知识工作台</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Clipboard Link Detection Top Bar -->
+  <div id="clipboard-banner" class="clipboard-banner hidden">
+    <div class="clipboard-banner-left">
+      <span id="cb-platform-badge" class="badge">抖音</span>
+      <span class="cb-label">剪贴板检测到链接：</span>
+      <span id="cb-preview" class="cb-preview"></span>
+    </div>
+    <div class="clipboard-banner-actions">
+      <button id="cb-save-btn" class="btn btn-primary btn-sm">一键入夹</button>
+      <button id="cb-dismiss-btn" class="btn btn-ghost btn-sm">忽略</button>
+    </div>
+  </div>
+
+  <!-- 3-Step Onboarding Wizard (Shown on Clean First Launch) -->
+  <section id="onboarding-view" class="onboarding-view hidden">
+    <div class="onboarding-card">
+      <div class="onboarding-header">
+        <div>
+          <span class="eyebrow">FavBrain v0.3 · 原生桌面版</span>
+          <h1>把抖音 & 小红书收藏，真正变成你的知识资产</h1>
+          <p class="muted">零假数据干净启动 · 本地 SQLite + Obsidian Markdown · 3 步完成配置（随时可在设置修改）</p>
+        </div>
+        <button id="ob-skip-btn" class="btn btn-ghost btn-sm">跳过引导 →</button>
+      </div>
+
+      <div class="stepper">
+        <div class="step-pill active" data-step="1"><span>1</span> 选择 AI 方式</div>
+        <div class="step-pill" data-step="2"><span>2</span> 抖音 & 小红书入口自检</div>
+        <div class="step-pill" data-step="3"><span>3</span> 确认本地 Vault 目录</div>
+      </div>
+
+      <!-- Step 1 -->
+      <div id="ob-step-1" class="ob-panel">
+        <div class="mode-grid">
+          <label class="mode-card" data-mode="free_bridge">
+            <input type="radio" name="ob-ai-mode" value="free_bridge" checked />
+            <div class="mode-title">① 免费桥接模式 <span class="tag-pill">0 API Key · 推荐</span></div>
+            <p class="mode-desc">适配豆包 App/网页、Kimi、DeepSeek 网页。收藏后点「一键复制给豆包」→ 粘贴生成 → 点「粘贴写回」自动落盘。</p>
+          </label>
+
+          <label class="mode-card" data-mode="byok">
+            <input type="radio" name="ob-ai-mode" value="byok" />
+            <div class="mode-title">② 一键全自动模式（BYOK）</div>
+            <p class="mode-desc">内置火山方舟（豆包 API）/ DeepSeek / OpenAI 兼容预设，桌面内直接一键拆解。Key 仅存本地 <code>chmod 600</code>。</p>
+          </label>
+
+          <label class="mode-card" data-mode="agent_host">
+            <input type="radio" name="ob-ai-mode" value="agent_host" />
+            <div class="mode-title">③ Agent 宿主模式</div>
+            <p class="mode-desc">配合 WorkBuddy / Claude Code / Cursor / OpenClaw，直接读取本地 Vault 的 Markdown 与可执行 <code>SKILL.md</code>。</p>
+          </label>
+        </div>
+
+        <!-- BYOK Sub-panel -->
+        <div id="ob-byok-box" class="sub-box hidden">
+          <div class="preset-row" id="ob-preset-row"></div>
+          <div class="form-grid">
+            <label class="field">
+              <span>API Base URL</span>
+              <input id="ob-api-base" type="text" placeholder="https://ark.cn-beijing.volces.com/api/v3" />
+            </label>
+            <label class="field">
+              <span>Model 名称</span>
+              <input id="ob-api-model" type="text" placeholder="doubao-1-5-pro-32k-250115" />
+            </label>
+            <label class="field full">
+              <span>API Key（仅保存在本机 ~/.favbrain/desktop_config.json）</span>
+              <input id="ob-api-key" type="password" placeholder="粘贴你的 API Key" />
+            </label>
+          </div>
+          <div class="inline-actions">
+            <button id="ob-test-ai-btn" class="btn btn-secondary btn-sm">🔌 测试连通</button>
+            <span id="ob-test-ai-msg" class="muted small"></span>
+          </div>
+        </div>
+
+        <!-- Agent Host Sub-panel -->
+        <div id="ob-agent-box" class="sub-box hidden">
+          <p class="small">你的本地知识库将实时同步至：<code id="ob-agent-vault-preview">~/FavBrain-Vault</code></p>
+          <pre id="ob-agent-prompt-preview" class="code-preview"></pre>
+          <button id="ob-copy-agent-prompt" class="btn btn-secondary btn-sm">📋 一键复制 Agent 接入指令</button>
+        </div>
+
+        <div class="ob-footer">
+          <span></span>
+          <button id="ob-next-1" class="btn btn-primary">下一步：采集入口自检 →</button>
+        </div>
+      </div>
+
+      <!-- Step 2 -->
+      <div id="ob-step-2" class="ob-panel hidden">
+        <div class="tool-check-list">
+          <div class="tool-card">
+            <div class="tool-head">
+              <span class="badge badge-douyin">抖音</span>
+              <strong>douyin-open-cli 本机检测</strong>
+              <span id="ob-douyin-status" class="status-dot">检测中…</span>
+            </div>
+            <p id="ob-douyin-hint" class="muted small"></p>
+          </div>
+
+          <div class="tool-card">
+            <div class="tool-head">
+              <span class="badge badge-xhs">小红书</span>
+              <strong>0 爬虫安全模式 + 可选 xiaohongshu-mcp</strong>
+              <span id="ob-xhs-status" class="status-dot">检测中…</span>
+            </div>
+            <p id="ob-xhs-hint" class="muted small"></p>
+          </div>
+        </div>
+
+        <div class="inline-actions" style="margin-top: 12px;">
+          <button id="ob-recheck-tools" class="btn btn-ghost btn-sm">🔄 重新检测本机工具</button>
+        </div>
+
+        <div class="ob-footer">
+          <button id="ob-prev-2" class="btn btn-ghost">← 上一步</button>
+          <button id="ob-next-2" class="btn btn-primary">下一步：确认存储目录 →</button>
+        </div>
+      </div>
+
+      <!-- Step 3 -->
+      <div id="ob-step-3" class="ob-panel hidden">
+        <div class="sub-box">
+          <label class="field full">
+            <span>本地 Markdown Vault 目录（Obsidian 可直接打开）</span>
+            <input id="ob-vault-dir" type="text" placeholder="~/FavBrain-Vault" />
+          </label>
+          <p class="muted small" style="margin-top: 8px;">
+            数据库存于 <code>~/.favbrain/desktop.sqlite3</code>，每条拆解结果与 <code>SKILL.md</code> 都会自动同步到上述目录的 <code>notes/</code> 与 <code>skills/</code>。
+          </p>
+          <label class="switch-row" style="margin-top: 14px;">
+            <input id="ob-cb-watch" type="checkbox" checked />
+            <span>开启剪贴板感知条（复制抖音/小红书链接时顶部轻提示，点一下才入夹）</span>
+          </label>
+        </div>
+
+        <div class="ob-footer">
+          <button id="ob-prev-3" class="btn btn-ghost">← 上一步</button>
+          <button id="ob-finish-btn" class="btn btn-primary">进入干净工作台 ✓</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Workbench View -->
+  <div id="workbench-view" class="workbench hidden">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-mark">FB</span>
+        <div>
+          <div class="brand-title">FavBrain</div>
+          <div class="brand-sub" id="topbar-stats">0 条收藏</div>
+        </div>
+      </div>
+
+      <div class="filter-pills" role="tablist">
+        <button class="pill active" data-platform="all">全部</button>
+        <button class="pill" data-platform="douyin">抖音</button>
+        <button class="pill" data-platform="xiaohongshu">小红书</button>
+      </div>
+
+      <div class="search-wrap">
+        <input id="search-input" type="search" placeholder="搜索标题、正文、作者或标签…" />
+      </div>
+
+      <div class="topbar-actions">
+        <button id="unread-toggle" class="btn btn-ghost btn-sm" title="仅看未读">未读</button>
+        <label class="cb-switch" title="开启后复制抖音/小红书链接会在顶部轻提示">
+          <input id="cb-watch-toggle" type="checkbox" />
+          <span>剪贴板监听</span>
+        </label>
+        <button id="sync-douyin-btn" class="btn btn-secondary btn-sm hidden" title="调用本机 douyin-open-cli 拉取收藏">🔄 拉取抖音</button>
+        <button id="settings-btn" class="btn btn-ghost btn-sm">⚙️ 设置</button>
+        <button id="add-item-btn" class="btn btn-primary btn-sm">+ 新增收藏</button>
+      </div>
+    </header>
+
+    <!-- Demo Banner (only shown if user explicitly loaded 2 demo items) -->
+    <div id="demo-banner" class="demo-banner hidden">
+      <span>当前包含体验示例数据，随时可一键清空回归纯净库。</span>
+      <button id="clear-demo-btn" class="btn btn-ghost btn-sm">一键清空示例</button>
+    </div>
+
+    <main class="main-area">
+      <!-- Clean Empty State (0 Mock Data by Default) -->
+      <div id="empty-state" class="empty-state hidden">
+        <div class="empty-icon">📑</div>
+        <h2>你的知识收藏夹还是干净的</h2>
+        <p class="muted">
+          复制一条抖音或小红书分享链接，或点击下方新增第一条收藏。<br />
+          拆解后的笔记与 <code>SKILL.md</code> 会自动同步到本地 Vault。
+        </p>
+        <div class="empty-actions">
+          <button id="empty-add-btn" class="btn btn-primary">+ 新增第一条收藏</button>
+          <button id="empty-sync-douyin-btn" class="btn btn-secondary hidden">🔄 从抖音 CLI 导入</button>
+        </div>
+        <button id="seed-demo-btn" class="link-btn">想先看效果？点此体验 2 条示例</button>
+      </div>
+
+      <!-- Cards Grid -->
+      <div id="cards-grid" class="cards-grid"></div>
+    </main>
+  </div>
+
+  <!-- Add / Import Item Modal -->
+  <div id="add-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="add-modal"></div>
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h3>新增收藏（抖音 / 小红书）</h3>
+        <button class="icon-close" data-close="add-modal">✕</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-add-tab="manual">粘贴链接 / 正文</button>
+        <button class="tab-btn" data-add-tab="json">导入离线 JSON</button>
+      </div>
+
+      <div id="add-tab-manual" class="modal-body">
+        <div class="form-grid">
+          <label class="field">
+            <span>来源平台</span>
+            <select id="add-platform">
+              <option value="douyin">抖音</option>
+              <option value="xiaohongshu">小红书</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>作者（选填）</span>
+            <input id="add-author" type="text" placeholder="UP 主 / 博主昵称" />
+          </label>
+          <label class="field full">
+            <span>分享链接（选填，粘贴后自动识别平台）</span>
+            <input id="add-url" type="text" placeholder="https://v.douyin.com/... 或 https://www.xiaohongshu.com/..." />
+          </label>
+          <label class="field full">
+            <span>标题（选填，留空自动从正文截取）</span>
+            <input id="add-title" type="text" placeholder="给这条收藏起个清晰的标题" />
+          </label>
+          <label class="field full">
+            <span>正文 / 口播逐字稿 / 分享文案</span>
+            <textarea id="add-content" rows="6" placeholder="粘贴小红书笔记正文、抖音口播文本或微信转发的分享内容…"></textarea>
+          </label>
+          <label class="field full">
+            <span>标签（逗号分隔，选填）</span>
+            <input id="add-tags" type="text" placeholder="例如：口播钩子, 避坑, 商业拆解" />
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost" data-close="add-modal">取消</button>
+          <button id="save-new-item-btn" class="btn btn-primary">保存到收藏夹</button>
+        </div>
+      </div>
+
+      <div id="add-tab-json" class="modal-body hidden">
+        <p class="muted small">支持粘贴 <code>douyin-open-cli</code> 导出的 JSON 或自定义数组 <code>[{"title":"...", "url":"...", "content":"..."}]</code>。</p>
+        <div class="form-grid">
+          <label class="field">
+            <span>默认平台（JSON 未标明时）</span>
+            <select id="import-default-platform">
+              <option value="douyin">抖音</option>
+              <option value="xiaohongshu">小红书</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>或选择本地 JSON 文件</span>
+            <input id="import-json-file" type="file" accept=".json,application/json" />
+          </label>
+          <label class="field full">
+            <span>JSON 内容</span>
+            <textarea id="import-json-text" rows="8" placeholder='[{"title": "示例标题", "author": "作者", "url": "https://...", "content": "..."}]'></textarea>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost" data-close="add-modal">取消</button>
+          <button id="run-import-json-btn" class="btn btn-primary">开始导入</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-Tab Detail Modal -->
+  <div id="detail-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="detail-modal"></div>
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div class="detail-title-wrap">
+          <div class="detail-meta-row">
+            <span id="detail-platform-badge" class="badge">抖音</span>
+            <span id="detail-status-badge" class="status-badge">待拆解</span>
+            <span id="detail-author" class="muted small"></span>
+          </div>
+          <h3 id="detail-title">收藏标题</h3>
+        </div>
+        <div class="detail-head-actions">
+          <button id="detail-toggle-read" class="btn btn-ghost btn-sm">标记已读</button>
+          <button id="detail-delete-btn" class="btn btn-ghost btn-sm danger-text">删除</button>
+          <button class="icon-close" data-close="detail-modal">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-detail-tab="analysis">Tab 1 · 结构化拆解 & 审暗广</button>
+        <button class="tab-btn" data-detail-tab="skill">Tab 2 · 可执行 SKILL.md</button>
+      </div>
+
+      <!-- Tab 1: Analysis -->
+      <div id="detail-tab-analysis" class="modal-body">
+        <div class="pattern-bar" id="detail-pattern-bar"></div>
+
+        <div class="action-strip">
+          <button id="btn-copy-bridge" class="btn btn-secondary btn-sm">📋 一键复制给豆包/Kimi</button>
+          <button id="btn-open-paste" class="btn btn-secondary btn-sm">💾 粘贴写回结果</button>
+          <button id="btn-run-ai" class="btn btn-primary btn-sm">⚡ AI 一键自动拆解</button>
+        </div>
+
+        <!-- Inline Paste-Back Box -->
+        <div id="paste-back-box" class="sub-box hidden" style="margin-bottom: 14px;">
+          <label class="field full">
+            <span>把豆包 / Kimi / DeepSeek 生成的 Markdown 粘贴到这里：</span>
+            <textarea id="paste-back-textarea" rows="7" placeholder="粘贴 AI 输出结果，点击保存将自动写入 SQLite 与本地 Vault Markdown…"></textarea>
+          </label>
+          <div class="inline-actions" style="margin-top: 8px;">
+            <button id="btn-save-paste" class="btn btn-primary btn-sm">保存写回</button>
+            <button id="btn-cancel-paste" class="btn btn-ghost btn-sm">取消</button>
+          </div>
+        </div>
+
+        <div id="detail-analysis-view" class="markdown-box"></div>
+
+        <details class="raw-details">
+          <summary>查看收藏原文与链接</summary>
+          <div class="raw-meta">
+            <span class="muted small">链接：</span>
+            <span id="detail-url" class="small mono"></span>
+          </div>
+          <pre id="detail-raw-content" class="raw-pre"></pre>
+        </details>
+      </div>
+
+      <!-- Tab 2: Executable SKILL.md -->
+      <div id="detail-tab-skill" class="modal-body hidden">
+        <div class="action-strip">
+          <button id="btn-copy-skill" class="btn btn-primary btn-sm">📋 一键复制 SKILL.md</button>
+          <button id="btn-open-skills-dir" class="btn btn-secondary btn-sm">📂 打开本地文件夹</button>
+        </div>
+        <div id="detail-skill-empty" class="sub-box hidden">
+          <p class="muted">这条收藏尚未生成独立 <code>SKILL.md</code>。请切回 Tab 1 选择「蒸馏 Skill」模式一键拆解或用豆包写回。</p>
+        </div>
+        <pre id="detail-skill-code" class="code-preview skill-code"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="settings-modal"></div>
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h3>⚙️ 设置</h3>
+        <button class="icon-close" data-close="settings-modal">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-grid">
+          <label class="field full">
+            <span>AI 工作模式</span>
+            <select id="set-ai-mode">
+              <option value="free_bridge">免费桥接模式（0 API Key · 豆包/Kimi/DeepSeek 网页）</option>
+              <option value="byok">一键全自动模式（BYOK API Key）</option>
+              <option value="agent_host">Agent 宿主模式（WorkBuddy / Claude Code / Cursor / OpenClaw）</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="set-byok-section" class="sub-box" style="margin-top: 12px;">
+          <div class="preset-row" id="set-preset-row"></div>
+          <div class="form-grid">
+            <label class="field">
+              <span>API Base URL</span>
+              <input id="set-api-base" type="text" />
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <input id="set-api-model" type="text" />
+            </label>
+            <label class="field full">
+              <span>API Key（仅存本机 ~/.favbrain/desktop_config.json · chmod 600）</span>
+              <input id="set-api-key" type="password" placeholder="sk-..." />
+            </label>
+          </div>
+          <div class="inline-actions" style="margin-top: 8px;">
+            <button id="set-test-ai-btn" class="btn btn-secondary btn-sm">🔌 测试连通</button>
+            <span id="set-test-ai-msg" class="muted small"></span>
+          </div>
+        </div>
+
+        <div class="form-grid" style="margin-top: 12px;">
+          <label class="field full">
+            <span>本地 Vault 存储目录</span>
+            <input id="set-vault-dir" type="text" />
+          </label>
+        </div>
+
+        <div class="inline-actions" style="margin-top: 10px;">
+          <button id="set-open-vault-btn" class="btn btn-ghost btn-sm">📂 打开 Vault 目录</button>
+          <button id="set-rerun-ob-btn" class="btn btn-ghost btn-sm">🧭 重新打开 3 步引导</button>
+        </div>
+
+        <!-- Mobile Sync Preview Card (Aligned with PRD v1.1) -->
+        <div class="sync-preview-card">
+          <div class="sync-card-head">
+            <strong>📱 手机端同步（FavBrain Sync · 即将上线）</strong>
+            <span class="tag-pill">端到端加密预览</span>
+          </div>
+          <p class="muted small">
+            桌面核心永久免费、数据 100% 本地掌握。后续将提供可选的 FavBrain Sync 订阅：手机端复制抖音/小红书链接秒同步至电脑知识库，支持端到端加密与多端离线阅读（当前为静态路线预览，无任何外部追踪或联网上报）。
+          </p>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn btn-ghost" data-close="settings-modal">关闭</button>
+          <button id="save-settings-btn" class="btn btn-primary">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
